@@ -84,7 +84,8 @@ def main(argv: list[str]) -> None:
             "date": datetime.date.today().isoformat(),
             "time": tm, "dist": dist, "note": note,
         })
-        DAILY.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        DAILY.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                         encoding="utf-8", newline="\n")
         print(f"  → 已追加 {tm} / {dist:.0f}m 到 data/daily.json（共 {len(data['obs'])} 条）")
 
     obs = load()
@@ -146,7 +147,8 @@ def main(argv: list[str]) -> None:
             o["cars"] = round(o["cars"], 0)
             o["wait_min"] = round(o["wait_min"], 1)
         dst = ROOT / "site" / "daily.json"
-        dst.write_text(json.dumps({"obs": out}, ensure_ascii=False, indent=1), encoding="utf-8")
+        dst.write_text(json.dumps({"obs": out}, ensure_ascii=False, indent=1),
+                       encoding="utf-8", newline="\n")
         print(f"\n  → 已导出 {dst.relative_to(ROOT)}")
 
 

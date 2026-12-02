@@ -30,7 +30,7 @@ def main() -> None:
     out = tpl.replace("__DATA__", blob)
 
     dst = SITE / "index.html"
-    dst.write_text(out, encoding="utf-8")
+    dst.write_text(out, encoding="utf-8", newline="\n")
     n = len(data.get("daily", []))
     print(f"  → {dst.relative_to(ROOT)}  ({len(out) / 1024:.1f} KB, 逐日观测 {n} 条)")
 

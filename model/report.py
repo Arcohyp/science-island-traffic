@@ -175,7 +175,10 @@ def main(export: bool = True):
                      for L in (200, 300, 404, 500, 600)],
         }
         dst = ROOT / "site" / "data.json"
-        dst.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+        # newline="\n" 必须显式指定：Windows 默认写 CRLF，会与 .gitattributes 的 LF 冲突，
+        # 导致每次重建后 git 都显示工作区为脏（内容其实没变）。
+        dst.write_text(json.dumps(out, ensure_ascii=False, indent=1),
+                       encoding="utf-8", newline="\n")
         print(f"\n  → 已导出 {dst.relative_to(ROOT)}")
 
     print("\n" + BAR)
