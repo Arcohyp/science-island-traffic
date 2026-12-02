@@ -90,7 +90,7 @@ code{background:#1a2230;padding:1.5px 5px;border-radius:4px;font-size:12.5px;col
     <tbody>
       <tr><td>红绿灯（2 车道 × 60/100）</td><td class="n green">1978</td><td class="n">−41</td><td class="note">余量薄到近乎零</td></tr>
       <tr><td><b>2 并 1（人工交替）</b></td><td class="n red"><b>1650</b></td><td class="n red">−369</td><td class="note"><b>真瓶颈 ★</b></td></tr>
-      <tr><td>闸门（不落杆）</td><td class="n">不限流</td><td class="n">—</td><td class="note">不参与容量链</td></tr>
+      <tr><td>闸门（+123，不落杆）</td><td class="n">不限流</td><td class="n">—</td><td class="note">不参与容量链</td></tr>
     </tbody>
   </table>
 </div>
@@ -153,8 +153,8 @@ const D = __DATA__;
 /* ---------- 链路剖面 ---------- */
 (function profile(){
   const g = D.geometry, W = 1000, H = 260, PAD = 56;
-  // s 坐标 -404 .. +198 映射到像素
-  const sMin = g.tail, sMax = g.gate + 30;
+  // s 坐标 -404 .. merge+34 映射到像素（merge 是最北端）
+  const sMin = g.tail, sMax = g.merge + 34;
   const x = s => PAD + (s - sMin) / (sMax - sMin) * (W - 2*PAD);
   const yRoad = 130;      // 车道路面中心
 
@@ -176,7 +176,7 @@ const D = __DATA__;
   s += `<rect x="${x(0)}" y="${yRoad-24}" width="${x(g.merge)-x(0)}" height="48"
          fill="#1c2734" stroke="#2c3745" rx="3"/>`;
   // 2并1 之后单车道
-  s += `<rect x="${x(g.merge)}" y="${yRoad-24}" width="${x(g.gate)-x(g.merge)}" height="48"
+  s += `<rect x="${x(g.merge)}" y="${yRoad-24}" width="${x(sMax)-x(g.merge)}" height="48"
          fill="#1c2734" stroke="#2c3745" rx="3"/>`;
 
   // 车道分隔虚线（0 → merge 内部分两条）
@@ -185,8 +185,9 @@ const D = __DATA__;
   // 侧车道（分流点 → merge，下半条）
   s += `<line x1="${x(g.split)}" y1="${yRoad+12}" x2="${x(g.merge)}" y2="${yRoad+12}"
          stroke="#4a5a70" stroke-width="1" stroke-dasharray="3 4"/>`;
-  s += `<text x="${(x(g.split)+x(g.merge))/2}" y="${yRoad+32}" fill="#7d8ea4"
-         font-size="11" text-anchor="middle">侧车道 86m · 12 格</text>`;
+  // 侧车道文字放在 split~gate 区间，避开 merge 的节点标签
+  s += `<text x="${(x(g.split)+x(g.gate))/2}" y="${yRoad+30}" fill="#7d8ea4"
+         font-size="11" text-anchor="middle">侧车道 86m / 12 格</text>`;
   s += `<text x="${(x(0)+x(g.split))/2}" y="${yRoad-32}" fill="#7d8ea4"
          font-size="11" text-anchor="middle">主车道</text>`;
 
@@ -195,8 +196,8 @@ const D = __DATA__;
     {s: g.tail,  t:'排队末端', sub:'斑马线 · 115 车', c:'#e2574c', up:true},
     {s: 0,       t:'红绿灯',   sub:'60/100s',        c:'#3fb950', up:false},
     {s: g.split, t:'分流点',   sub:'双→主/侧',        c:'#7d8ea4', up:true},
+    {s: g.gate,  t:'闸门',     sub:'不落杆 · 位置估', c:'#63707f', up:true},
     {s: g.merge, t:'2 并 1',   sub:'1650 veh/h ★',   c:'#e2574c', up:false},
-    {s: g.gate,  t:'闸门',     sub:'不落杆',         c:'#63707f', up:true},
   ];
   nodes.forEach(n => {
     const cx = x(n.s), ty = n.up ? yRoad-62 : yRoad+58;
@@ -211,7 +212,8 @@ const D = __DATA__;
 
   // 段长标注（路面上方）
   const segs = [
-    [-404, 0, '404 m'], [0, g.split, '80 m'], [g.split, g.merge, '86 m'], [g.merge, g.gate, '32 m']
+    [-404, 0, '404 m'], [0, g.split, '80 m'],
+    [g.split, g.gate, '43 m'], [g.gate, g.merge, '43 m']
   ];
   segs.forEach(([a,b,lab]) => {
     const cx = (x(a)+x(b))/2;
