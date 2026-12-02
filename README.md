@@ -4,7 +4,9 @@
 
 一个**单文件、零依赖**的交通流玩具：用逐秒仿真还原 602m 链路上一辆车都躲不掉的排队过程，并把 7:46 站在 404m 处这一个观测点，反解成整条需求曲线。
 
-打开 → **[`site/index.html`](site/index.html)**（纯静态，双击即可，可直接挂 GitHub Pages）
+### ▶ 打开看板 → **<https://arcohyp.github.io/science-island-traffic/>**
+
+在线版（GitHub Pages，随时最新）。克隆到本地后也可以直接双击 `site/index.html`，纯静态、零依赖、不联网。
 
 ---
 
