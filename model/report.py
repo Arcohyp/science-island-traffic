@@ -338,7 +338,11 @@ def main(export: bool = True):
                 {"name": "2 并 1", "cap": p.mu_merge, "note": "人工交替，真瓶颈"},
                 {"name": "闸门", "cap": None, "note": "不落杆，不参与容量链"},
             ],
-            "series": {"xs_min": xs, "queue": qs, "lambda": ls, "curves": curves},
+            # link = 灯北 166m 双车道里压着几格（47 格满）。路面看不见的那部分积压，
+            # 全靠这一条才讲得清 —— 放大图按它摆灯北走廊里的车。
+            "series": {"xs_min": xs, "queue": qs, "lambda": ls,
+                       "link": [round(at(sm, p.t0 + x / 60)[2]) for x in xs],
+                       "curves": curves},
             "cases": rows,
             "wait": [{"L": L, "n": round(L * 2 / PARK),
                       "min": round(cars_per_hour_over(L * 2 / PARK, p.mu_merge), 1)}

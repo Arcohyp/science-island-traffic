@@ -51,37 +51,63 @@ try {
   const f = new Function('D', code + '\n;return { PLANTAIL: window.PLANTAIL };');
   const out = f(D);
 
-  const svg = store['plan'] ? store['plan'].innerHTML : '';
-  console.log(`plan SVG ${svg.length} 字符 · NaN ${(svg.match(/NaN/g) || []).length} 个 · 越界 ${(svg.match(/-\d{3,}\.\d/g) || []).length} 处负数超大值`);
-  if ((svg.match(/NaN/g) || []).length) fail++;
+  // ---- 两张俯视图都要画出来 ----
+  const nanos = [];
+  ['plan', 'planZ'].forEach(id => {
+    const host = store[id];
+    const svg = host ? host.innerHTML : '';
+    const nNan = (svg.match(/NaN|Infinity/g) || []).length;
+    nanos.push([id, nNan]);
+    console.log(`${id.padEnd(6)} SVG ${String(svg.length).padStart(6)} 字符 · NaN ${nNan} 个 · 车 ${(svg.match(/<rect /g) || []).length} 辆`);
+    if (!svg.length || nNan) fail++;
+  });
 
   console.log(`PLANTAIL 注册：${typeof out.PLANTAIL}`);
   if (typeof out.PLANTAIL !== 'function') fail++;
 
-  const qBand = store['@#plan svg'].querySelector('#qBand');
-  const qLine = store['@#plan svg'].querySelector('#qLine');
-  const gt = store['@#plan svg'].children.find(c => c._key === 'g');
-  const tLab = gt ? gt.children[2] : null;
-  const tSub = gt ? gt.children[3] : null;
+  // ---- 渲染时实测的坐标范围，任何一条路的点跑出画布都得报 ----
+  (global.window.PLAN_BOUNDS || []).forEach(b => {
+    const bad = [];
+    if (b.minX < b.padL - 40) bad.push(`左 ${b.minX.toFixed(1)}`);
+    if (b.maxX > 1000) bad.push(`右 ${b.maxX.toFixed(1)}`);
+    if (b.minY < -6) bad.push(`上 ${b.minY.toFixed(1)}`);
+    if (b.maxY > b.H + 6) bad.push(`下 ${b.maxY.toFixed(1)}`);
+    console.log(`  ${b.id.padEnd(6)} x ${b.minX.toFixed(0)}..${b.maxX.toFixed(0)} · y ${b.minY.toFixed(0)}..${b.maxY.toFixed(0)} · H=${b.H.toFixed(0)}`
+      + (bad.length ? '  ✗ 越界 ' + bad.join('/') : '  ✓'));
+    if (bad.length) fail++;
+  });
 
-  // 单调性：队列越长，队尾游标越靠左（x 越小），到 −404 后夹住在左边界
+  // ---- 队列伸缩靠 clipPath 的 x/width，游标靠 gCur 里那四个元素 ----
+  const panels = ['plan', 'planZ'].map(id => {
+    const svgEl = store[id].querySelector('svg');
+    const rc = svgEl.querySelector('#qcR-' + id);
+    const rtg = svgEl.querySelector('#rtg-' + id);
+    const gCur = rtg.children[0] || null;   // cursor=true 的那张才有
+    return { id, rc, gCur };
+  });
+
+  const main = panels.find(p => p.id === 'plan');
+  if (!main.gCur) { console.log('✗ 概览图没有队尾游标组'); fail++; }
+
+  // 单调性：队列越长，队尾越靠左（clip 左边界 x 越小），到 −404 后夹在左边界
   let prev = Infinity, mono = true;
   [0, 40, 120, 250, 404, 454, 520].forEach(q => {
     const n = out.PLANTAIL(q);
-    const hidden = qBand.style.opacity === 0;
-    const d = qBand.attrs.d || 'M0,0';
-    const x = hidden ? prev : +d.match(/M([\d.]+)/)[1];
-    const lx1 = +(gt ? gt.children[0].attrs.x1 : NaN);
-    if (!hidden && x > prev + 0.01) mono = false;
-    console.log(`  q=${String(q).padStart(3)} m → 带起点 ${hidden ? '(隐藏)' : 'x=' + x.toFixed(1)} · 游标 x=${lx1.toFixed(1)} · ${n} 车 · "${tLab ? tLab.textContent : ''}" / "${tSub ? tSub.textContent : ''}"`);
+    const x = +(main.rc.attrs.x || 0);
+    const lx = main.gCur ? +main.gCur.children[0].attrs.x1 : NaN;
+    const t1 = main.gCur ? main.gCur.children[2].textContent : '';
+    const t2 = main.gCur ? main.gCur.children[3].textContent : '';
+    if (x > prev + 0.01) mono = false;
+    console.log(`  q=${String(q).padStart(3)} m → 裁切左边界 x=${x.toFixed(1)} · 游标 x=${lx.toFixed(1)} · ${n} 车 · "${t1}" / "${t2}"`);
     prev = x;
   });
-  if (!mono) { console.log('✗ 队尾游标非单调'); fail++; }
+  if (!mono) { console.log('✗ 队尾非单调'); fail++; }
 
-  const nanAttr = [qBand, qLine, gt].filter(Boolean).some(n =>
-    Object.values(n.attrs).concat(gt ? gt.children.map(c => Object.values(c.attrs)).flat() : [])
-      .some(v => /NaN|Infinity/.test(v)));
-  if (nanAttr) { console.log('✗ 队列带出现 NaN 坐标'); fail++; }
+  // 面板宽度：两张图共用一个 W，缩放后裁切宽度必须落在画布内
+  panels.forEach(p => {
+    const x = +(p.rc.attrs.x || 0), w = +(p.rc.attrs.width || 0);
+    if (!(w >= 0) || x + w > 1001) { console.log(`✗ ${p.id} 裁切矩形越界 x=${x} w=${w}`); fail++; }
+  });
 
   // 各面板是否都填上了内容
   ['chart', 'cases', 'lcChart', 'wait', 'daily'].forEach(id => {

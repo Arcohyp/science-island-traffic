@@ -18,3 +18,6 @@ site/map_proto.html
 Thumbs.db
 .idea/
 .vscode/
+# 俯视图验收图：由 model/render_plan.py 从 SVG 现渲染，属派生产物
+model/_preview/
+model/_dump_svg.js

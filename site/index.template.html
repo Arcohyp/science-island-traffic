@@ -98,10 +98,24 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 </div>
 
 <div class="tip">
-  <b>这张图是按真比例画的，没有拉伸。</b>这段路是 <b>569m 长 × 27m 宽</b>，宽高比 1:21 ——
-  竖着画会变成一根 700 多像素高的面条，车道只有头发丝细。所以横过来放：
-  屏幕本来就是宽的，横向 1.55 像素/米 时，一条车道 11px、双车道走廊 22px，肉眼刚好能分辨。
-  侧车道那条弧线也是真的 —— 它在 s=120 处向东凸出 15m 又收回来，就是你圈的「这是个弯路」。
+  <b>上面那张是按真比例画的，没有一处拉伸。</b>这段路 <b>569m 长 × 27m 宽</b>，宽高比 1:21 ——
+  所以横向铺开时，1m 只有 1.6px，一辆车宽不到 6px。要在一张图里既看全 569m 又看清每辆车，物理上做不到，
+  于是下面单独把瓶颈段（红绿灯 → 合流点）拉出来放大：<b>同一套几何、同一个渲染函数</b>，只是换了比例尺。
+</div>
+
+<div class="card" style="margin-top:-4px">
+  <div id="planZ"></div>
+  <div class="note" style="margin-top:12px">
+    <b>放大段里对得上号的细节：</b>右侧那条弧线就是侧车道 —— 它在 +80 分叉、向东凸出最多 15m、
+    到 +166 收回来，你圈的「这是个弯路」在图上就是这个形状。
+    +123 那道黄色虚线是闸门，<b>不落杆</b>，不参与容量链。
+    右车道在 +151 处开始向中间收，到 +166 与左车道并成一条 —— <b>这就是真瓶颈</b>：
+    两条道 1978 veh/h 灌进一条道 1650 veh/h，多出来的 369 只能堆在灯北。<br>
+    <b>灯北走廊里那些暗红色的车</b>（47 格，模型里的「隐形缓冲」）就是被堵住的证据：
+    它们前面没有红灯、脚下没有障碍，就是不动。这也是为什么你在 7:10 左右还感觉不到堵 ——
+    积压先被这 47 格吃掉，等它灌满（约 7:22）队列才开始往南冲。
+    <b>把鼠标移到下面「一天怎么堆起来」的那条曲线上</b>，这两张图会跟着一起动。
+  </div>
 </div>
 
 <div id="mapSection" style="display:none">
@@ -257,229 +271,393 @@ const HOV = (function(){
 const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.round((t-hh)*60);
   return `${hh}:${String(mm).padStart(2,'0')}`; };
 
-/* ============ 平面俯视图（真比例，横向） ============ */
+/* ============ 平面俯视图（真比例） ============ */
+/* 同一套几何画两遍：上面是全程概览（1:20 真实比例，看得见整条路），
+   下面是瓶颈段放大（−24→166m，横向拉开到能看清每一辆车）。
+   两遍共用一个渲染函数 —— 形状、车道、车辆位置完全同源，不会互相打架。 */
 (function plan(){
   const T = D.track, L = D.layout, g = D.geometry;
   const ue = L.u_axis[0], un = L.u_axis[1];
-  // rot 返回 [u, v]：u = 横向（东为正），v = 沿路（指向上游/队尾）
+  // rot 返回 [u, v]：u = 横向（右/东为正，米），v = 沿路（越小越靠下游）
   const rot = (e, n) => [-e*un + n*ue, e*ue + n*un];
-  const V0 = L.extent.v[0], V1 = L.extent.v[1];
-  const U0 = L.extent.u[0];
-  const H_M = L.extent.h, W_M = L.extent.w;
 
-  const W = 1000, PADL = 52, PADR = 52;
-  const roadPx = W - PADL - PADR;
-  const SC = roadPx / H_M;              // px per metre，横纵同一个值 = 真比例
-  const bandPx = W_M * SC;
-  const Y0 = 116;                       // 路带顶部
-  const yRuler = Y0 + bandPx + 64;
-  const H = yRuler + 62;
+  const LANE_M = 3.75;              // 一条车道宽（米）
+  const CAR_L = 6.2, CAR_W = 3.2;   // 车长 / 车宽（米）
+  const SP = g.park;                // 车头间距 7m
 
-  // v → x：v 越小（越靠下游/北）越靠右
-  const X = v => PADL + (V1 - v) * SC;
-  // u → y：u 越大（东侧）越靠下
-  const Y = u => Y0 + (u - U0) * SC;
-
-  const d = (pts, close) => pts.map((p,i) => {
-    const [u,v] = rot(p[0], p[1]);
-    return `${i?'L':'M'}${X(v).toFixed(1)},${Y(u).toFixed(1)}`;
-  }).join(' ') + (close ? ' Z' : '');
-
-  const P = (s, side) => {
-    const A = side ? T.side : T.main;
+  const interp = (A, s) => {
+    if (!A || !A.length) return null;
     if (s <= A[0][2]) return [A[0][0], A[0][1]];
-    if (s >= A[A.length-1][2]) return [A[A.length-1][0], A[A.length-1][1]];
-    for (let i=0;i<A.length-1;i++){
+    if (s >= A[A.length - 1][2]) return [A[A.length-1][0], A[A.length-1][1]];
+    for (let i = 0; i < A.length - 1; i++){
       if (A[i][2] <= s && s <= A[i+1][2]){
-        const f = (s-A[i][2])/(A[i+1][2]-A[i][2] || 1);
-        return [A[i][0]+f*(A[i+1][0]-A[i][0]), A[i][1]+f*(A[i+1][1]-A[i][1])];
+        const f = (s - A[i][2]) / ((A[i+1][2] - A[i][2]) || 1);
+        return [A[i][0] + f*(A[i+1][0]-A[i][0]), A[i][1] + f*(A[i+1][1]-A[i][1])];
       }
     }
     return null;
   };
 
-  const laneW = 7 * SC;
-  let s = `<svg viewBox="0 0 ${W} ${H.toFixed(0)}" role="img" aria-label="瓶颈链路平面俯视图">`;
-  s += `<defs>
-    <linearGradient id="qg" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#e2574c" stop-opacity=".10"/>
-      <stop offset=".55" stop-color="#e2574c" stop-opacity=".32"/>
-      <stop offset="1" stop-color="#e2574c" stop-opacity=".62"/>
-    </linearGradient>
-    <marker id="arN" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/>
-    </marker>
-  </defs>`;
-
-  /* --- 排队段 -404 → 0：整段都是队列，越靠近灯口越密 --- */
-  const qSeg = T.main.filter(p => p[2] <= 0.5);
-  s += `<path id="qBand" d="${d(qSeg)}" fill="none" stroke="url(#qg)" stroke-width="${(laneW*2).toFixed(1)}" stroke-linecap="butt"/>`;
-  s += `<path id="qLine" d="${d(qSeg)}" fill="none" stroke="#e2574c" stroke-width="1.1"
-         stroke-opacity=".45" stroke-dasharray="8 6"/>`;
-
-  /* --- 灯北双车道走廊 0 → 166 --- */
-  const corr = T.main.filter(p => p[2] >= -0.5);
-  s += `<path d="${d(corr)}" fill="none" stroke="#1c2734" stroke-width="${(laneW*2).toFixed(1)}"/>`;
-  s += `<path d="${d(corr)}" fill="none" stroke="#3a4758" stroke-width="1.1"/>`;
-  s += `<path d="${d(T.offset)}" fill="none" stroke="#3a4758" stroke-width="1.1"/>`;
-  s += `<path d="${d(corr)}" fill="none" stroke="#53657c" stroke-width="1" stroke-dasharray="7 7"/>`;
-
-  /* --- 侧车道 80 → 166：那条弯 --- */
-  s += `<path d="${d(T.side)}" fill="none" stroke="#4d9ff2" stroke-width="${Math.max(3, laneW*0.92).toFixed(1)}"
-         stroke-linecap="round" stroke-opacity=".85"/>`;
-  s += `<path d="${d(T.side)}" fill="none" stroke="#9acbf8" stroke-width="1" stroke-dasharray="5 6" stroke-opacity=".7"/>`;
-
-  /* --- 断面节点：全部标签放路带下方，两行交错避让 --- */
-  const NODES = [
-    {s:g.tail,  t:'排队末端', tag:'115 车',        c:'#e2574c', row:0, anc:'start'},
-    {s:0,       t:'红绿灯',   tag:'1978',          c:'#3fb950', row:0, anc:'middle'},
-    {s:g.split, t:'分流点',   tag:'80m',           c:'#7d8ea4', row:1, anc:'middle'},
-    {s:g.gate,  t:'闸门',     tag:'123m',          c:'#63707f', row:0, anc:'middle'},
-    {s:g.merge, t:'2 并 1',   tag:'1650 ★',        c:'#e2574c', row:1, anc:'middle'},
-  ];
-  const ROWY = [yRuler - 44, yRuler - 24];
-  const bandBot = Y0 + bandPx;
-  NODES.forEach(n => {
-    const pt = P(n.s); if (!pt) return;
-    const [u,v] = rot(pt[0], pt[1]);
-    const cx = X(v), cy = Y(u);
-    const ly = ROWY[n.row];
-    s += `<line x1="${cx}" y1="${cy}" x2="${cx}" y2="${ly - 11}"
-           stroke="${n.c}" stroke-width="1" stroke-opacity=".4"/>`;
-    s += `<circle cx="${cx}" cy="${cy}" r="4.2" fill="${n.c}" stroke="#0c1017" stroke-width="1.6"/>`;
-    s += `<text x="${cx}" y="${ly}" fill="${n.c}" font-size="12" font-weight="600"
-           text-anchor="${n.anc}">${n.t}</text>`;
-    s += `<text x="${n.anc==='start' ? cx + 58 : cx}" y="${ly}" fill="#6b7a8c" font-size="10.5"
-           text-anchor="${n.anc==='start' ? 'start' : 'start'}" dx="${n.anc==='start'?0:6}">${n.tag}</text>`;
-  });
-
-  /* --- 段长标尺 --- */
-  const SEG = [
-    {a:g.tail, b:0, lab:'404 m · 排队段', c:'#e2574c'},
-    {a:0, b:g.split, lab:'80 m', c:'#8b9aad'},
-    {a:g.split, b:g.gate, lab:'43 m', c:'#8b9aad'},
-    {a:g.gate, b:g.merge, lab:'43 m', c:'#8b9aad'},
-  ];
-  SEG.forEach(sg => {
-    const p1 = P(sg.a), p2 = P(sg.b);
-    if (!p1 || !p2) return;
-    const v1 = rot(p1[0], p1[1])[1], v2 = rot(p2[0], p2[1])[1];
-    const x1 = X(v1), x2 = X(v2);
-    s += `<line x1="${x1}" y1="${yRuler}" x2="${x2}" y2="${yRuler}" stroke="${sg.c}" stroke-width="2" opacity=".55"/>`;
-    s += `<line x1="${x1}" y1="${yRuler-4}" x2="${x1}" y2="${yRuler+4}" stroke="${sg.c}" stroke-width="1.2" opacity=".55"/>`;
-    s += `<line x1="${x2}" y1="${yRuler-4}" x2="${x2}" y2="${yRuler+4}" stroke="${sg.c}" stroke-width="1.2" opacity=".55"/>`;
-    s += `<text x="${(x1+x2)/2}" y="${yRuler+16}" fill="${sg.c}" font-size="10.5"
-           text-anchor="middle" opacity=".9">${sg.lab}</text>`;
-  });
-
-  /* --- 车道名 --- */
-  const pm = P(-160), pm2 = P(30);
-  if (pm && pm2){
-    const a = rot(pm[0], pm[1]), b = rot(pm2[0], pm2[1]);
-    s += `<text x="${X((a[1]+b[1])/2)}" y="${Y(a[0]) - laneW*0.75}" fill="#7d8ea4"
-           font-size="10" text-anchor="middle">两车道排队</text>`;
-  }
-  const ps = P(140, true), ps2 = P(100, true);
-  if (ps && ps2){
-    const a = rot(ps2[0], ps2[1]), b = rot(ps[0], ps[1]);
-    s += `<text x="${X((a[1]+b[1])/2)}" y="${Y((a[0]+b[0])/2) + laneW*1.5}" fill="#7ab3e6"
-           font-size="10" text-anchor="middle">侧车道 · 弯路</text>`;
-  }
-  if (pm){
-    const a = rot(pm[0], pm[1]);
-    s += `<text x="${X(a[1])}" y="${Y(a[0]) + laneW*1.55}" fill="#7d8ea4"
-           font-size="10" text-anchor="middle">主车道</text>`;
+  /* 排队段两条车道按 7m 车头间距一格格摆满 404m。
+     从队尾 −404 起、两道交替往灯口排，正好 n_vis 辆 —— 和模型里那个
+     「115 辆压在这段」是同一个数，不是另算的。 */
+  const CARLIST = [];
+  for (let i = 0; i < g.n_vis; i++){
+    const k = Math.floor(i / 2);          // 第几排
+    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
+    const sc = g.tail + SP * (k + 0.5);
+    if (sc > -0.8) break;
+    const p = interp(T.main, sc), q = interp(T.main, sc + 1.2);
+    if (!p || !q) continue;
+    const u1 = rot(p[0], p[1])[0] + off;
+    const u2 = rot(q[0], q[1])[0] + off;
+    // 车身角度只跟 u 的变化有关，与缩放无关，算一次就够
+    CARLIST.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
   }
 
-  /* --- 指北针：北 = s 增大方向 = +x --- */
-  const nx = W - 28, ny = 22;
-  s += `<line x1="${nx-15}" y1="${ny}" x2="${nx}" y2="${ny}" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arN)"/>`;
-  s += `<text x="${nx-19}" y="${ny+4}" fill="#3fb950" font-size="11" text-anchor="end">北 · 上岛</text>`;
-  s += `<text x="${PADL}" y="${ny+4}" fill="#63707f" font-size="11">岛外 · 南</text>`;
+  /* 灯北 166m 双车道里压着的车（模型里叫「链路格」）。
+     这一段路面本身看不出堵 —— 绿灯亮着、车不动，全因为下游合流点只吃 1650。
+     按 7m 一摆在两条车道上，从灯口往北铺，条数由 SER.link 的当前值决定。 */
+  const CARLINK = [];
+  for (let i = 0; i < g.n_link; i++){
+    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
+    const sc = SP * (Math.floor(i / 2) + 0.5);
+    // 47 格 = 2 车道 × 23.5 排；末排紧贴合流点，不提前 break，
+    // 否则会给不出模型里的 47 这个数
+    const p = interp(T.main, Math.min(sc, g.merge - 0.5)), q2 = interp(T.main, Math.min(sc, g.merge - 0.5) + 1.2);
+    if (!p || !q2) continue;
+    const u1 = rot(p[0], p[1])[0] + off;
+    const u2 = rot(q2[0], q2[1])[0] + off;
+    CARLINK.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
+  }
 
-  /* --- 比例尺 --- */
-  const barM = 100, barPx = barM * SC;
-  const bx = PADL, by = H - 16;
-  s += `<line x1="${bx}" y1="${by}" x2="${bx+barPx}" y2="${by}" stroke="#4a5a70" stroke-width="1.5"/>`;
-  s += `<line x1="${bx}" y1="${by-4}" x2="${bx}" y2="${by+4}" stroke="#4a5a70" stroke-width="1.5"/>`;
-  s += `<line x1="${bx+barPx}" y1="${by-4}" x2="${bx+barPx}" y2="${by+4}" stroke="#4a5a70" stroke-width="1.5"/>`;
-  s += `<text x="${bx+barPx+8}" y="${by+4}" fill="#63707f" font-size="10">${barM} m</text>`;
-  s += `<text x="${bx}" y="${by-11}" fill="#4a5a70" font-size="9.5">等比 ${SC.toFixed(2)} px/m</text>`;
+  const REFS = [];
+  // 各面板的真实坐标范围，供冒烟测试核对越界（渲染时实测，不是从 SVG 字符串瞎猜）
+  window.PLAN_BOUNDS = [];
 
-  s += `</svg>`;
-  document.getElementById('plan').innerHTML = s;
-  document.getElementById('planNote').innerHTML =
-    `画布 ${W_M}×${H_M} m 等比映射 · 一条车道 ${laneW.toFixed(0)}px · 走廊 ${(laneW*2).toFixed(0)}px · ` +
-    `侧车道在 s=120 处向东凸出最多 15m 再收回 —— 就是你圈的「这是个弯路」`;
+  function panel(cfg){
+    const { id, W, padL, padR, sFrom, sTo, uFrom, uTo, y0, stub, cursor, ruler } = cfg;
+    const BOUNDS = { id, minX: 1e9, maxX: -1e9, minY: 1e9, maxY: -1e9 };
+    window.PLAN_BOUNDS.push(BOUNDS);
+    const SC = (W - padL - padR) / (sTo - sFrom + stub);   // px per metre，横纵同一个值
+    const lw = LANE_M * SC;
+    const xOf = s => padL + (s - sFrom) * SC;              // s 越大（越靠岛内）越靠右
+    const yOf = u => y0 + (u - uFrom) * SC;                // u 越大（越靠东）越靠下
+    const bandBot = y0 + (uTo - uFrom) * SC;
+    // 底部留白按"这张图底下到底要放多少东西"算，不用一个数糊弄两张图。
+    // 从下往上排：南北方向 → 比例尺 → 段长标尺 → 节点标签，逐行给间距。
+    const botPad = ruler ? 130 : 96;
+    const H = bandBot + botPad;
+    const yRow0 = bandBot + 30, yRow1 = bandBot + 50;
+    const yRuler = bandBot + 74;                  // 段长标尺线
+    const yBar = bandBot + (ruler ? 112 : 78);    // 比例尺线
+    const yNS = bandBot + (ruler ? 124 : 90);     // 南北方向
+    const fy = n => n.toFixed(1);
 
-  /* --- 队列末端游标：由「一天怎么堆起来」那一节的悬停驱动 --- */
-  const svg = document.querySelector('#plan svg');
-  const NS = 'http://www.w3.org/2000/svg';
-  const gTail = document.createElementNS(NS, 'g');
-  gTail.setAttribute('id', 'planTail');
-  const mk = (tag, attrs) => {
-    const el = document.createElementNS(NS, tag);
-    for (const k in attrs) el.setAttribute(k, attrs[k]);
-    gTail.appendChild(el); return el;
-  };
-  mk('line', { y1: Y0 - 10, y2: Y0 + bandPx + 10, stroke:'#ffd479',
-               'stroke-width':1.6, 'stroke-dasharray':'4 4', opacity:.85 });
-  mk('circle', { cy: Y0 + bandPx / 2, r:5, fill:'#ffd479',
-                 stroke:'#0c1017', 'stroke-width':2 });
-  const tLab = mk('text', { y: Y0 - 15, fill:'#ffd479', 'font-size':11,
-                            'font-weight':600, 'text-anchor':'middle' });
-  const tSub = mk('text', { y: Y0 - 15, fill:'#b08f4a', 'font-size':10.5 });
-  svg.appendChild(gTail);
+    const proj = (A, s, off) => {
+      const p = interp(A, s); if (!p) return null;
+      const q = [xOf(s), yOf(rot(p[0], p[1])[0] + (off || 0))];
+      // 记下所有真正画到画布上的点，冒烟测试据此查越界
+      if (q[0] < BOUNDS.minX) BOUNDS.minX = q[0];
+      if (q[0] > BOUNDS.maxX) BOUNDS.maxX = q[0];
+      if (q[1] < BOUNDS.minY) BOUNDS.minY = q[1];
+      if (q[1] > BOUNDS.maxY) BOUNDS.maxY = q[1];
+      return q;
+    };
+    const projM = (s, off) => proj(T.main, s, off);
+    const projS = (s, off) => proj(T.side, s, off);
+    const poly = pts => pts.map((p, i) => `${i ? 'L' : 'M'}${fy(p[0])},${fy(p[1])}`).join(' ');
+    const along = (fn, a, b, off) => {
+      const out = [], step = Math.max(1.2, (b - a) / 220);
+      for (let s = a; s < b - 1e-6; s += step){ const q = fn(s, off); if (q) out.push(q); }
+      const q = fn(b, off); if (q) out.push(q);
+      return out;
+    };
 
-  const bandMid = Y0 + bandPx / 2;
-  const qBand = svg.querySelector('#qBand');
-  const qLine = svg.querySelector('#qLine');
+    const S_END = g.merge;
+    const S_TP = S_END - 15;      // 右车道开始收窄的位置
+    // 路面从本面板自己的视野起点开始画。放大图只看 −26→166，
+    // 不能从 −404 起 —— 否则整条路会被投到画布外几千像素处。
+    const S_BEG = Math.max(sFrom, g.tail);
 
-  window.PLANTAIL = function(q){
-    const qq = Math.max(0, Math.min(q, 560));
-    // 红色渐变带随队列一起伸缩：只画 −q → 0 这一段
-    // 端点手工插值补齐，否则 q 很小时采样点不够两个，整条带会消失
-    const seg = [];
-    const pEnd = P(-qq);
-    if (pEnd) seg.push([pEnd[0], pEnd[1], -qq]);
-    T.main.filter(p => p[2] > -qq + 0.001 && p[2] <= 0.5)
-          .forEach(p => seg.push(p));
-    if (seg.length >= 2){
-      qBand.setAttribute('d', d(seg));
-      qLine.setAttribute('d', d(seg));
-      qBand.style.opacity = 1; qLine.style.opacity = 1;
-    } else {
-      qBand.style.opacity = 0; qLine.style.opacity = 0;
+    let s = `<svg viewBox="0 0 ${W} ${H.toFixed(0)}" role="img" aria-label="${cfg.label}">`;
+
+    s += `<defs>
+      <linearGradient id="qg-${id}" gradientUnits="userSpaceOnUse"
+        x1="${fy(xOf(g.tail))}" y1="0" x2="${fy(xOf(0))}" y2="0">
+        <stop offset="0" stop-color="#e2574c" stop-opacity="0"/>
+        <stop offset=".5" stop-color="#e2574c" stop-opacity=".10"/>
+        <stop offset="1" stop-color="#e2574c" stop-opacity=".28"/>
+      </linearGradient>
+      <clipPath id="qc-${id}"><rect id="qcR-${id}" x="0" y="0" width="${W}" height="${H.toFixed(0)}"/></clipPath>
+      <clipPath id="rt-${id}"><rect x="0" y="0" width="${W}" height="${H.toFixed(0)}"/></clipPath>
+      <filter id="gl-${id}" x="-90%" y="-90%" width="280%" height="280%">
+        <feGaussianBlur stdDeviation="${cursor ? 2.4 : 4.5}" result="b"/>
+        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+    <g clip-path="url(#rt-${id})" id="rtg-${id}">`;
+
+    /* --- 路基：比路面宽一圈，压出硬边 --- */
+    s += `<path d="${poly(along(projM, S_BEG, S_TP, 0))}" fill="none"
+           stroke="#0a0d12" stroke-width="${(lw*2 + 8).toFixed(1)}" stroke-linejoin="round"/>`;
+    s += `<path d="${poly(along(projS, Math.max(sFrom, g.split), S_END, 0))}" fill="none"
+           stroke="#0a0d12" stroke-width="${(lw + 7).toFixed(1)}" stroke-linejoin="round"/>`;
+
+    /* --- 沥青 --- */
+    s += `<path d="${poly(along(projM, S_BEG, S_TP, 0))}" fill="none"
+           stroke="#20262f" stroke-width="${(lw*2).toFixed(1)}" stroke-linejoin="round"/>`;
+    const tp = [projM(S_TP, -LANE_M), projM(S_TP, LANE_M), projM(S_END, 0), projM(S_END, -LANE_M)];
+    s += `<path d="${poly(tp)} Z" fill="#20262f"/>`;
+    s += `<path d="${poly(along(projS, Math.max(sFrom, g.split), S_END, 0))}" fill="none"
+           stroke="#20262f" stroke-width="${lw.toFixed(1)}" stroke-linejoin="round"/>`;
+    if (stub > 0){
+      const p0 = projM(S_END, -LANE_M / 2), x1 = xOf(S_END + stub);
+      s += `<path d="M${fy(p0[0])},${fy(p0[1])} L${fy(x1)},${fy(p0[1])}"
+             stroke="#20262f" stroke-width="${(lw*0.9).toFixed(1)}" stroke-opacity=".8"/>`;
     }
 
-    const s0 = -qq;
-    const pt = P(s0); if (!pt) return null;
-    const [u, v] = rot(pt[0], pt[1]);
-    // 超过 −404（你标注的最远点）时几何没了，游标夹在左边界，文字里说明
-    const over = qq > Math.abs(D.geometry.tail) + 0.5;
-    const cx = X(v);
-    const [l1, l2] = gTail.children;
-    l1.setAttribute('x1', cx); l1.setAttribute('x2', cx);
-    l2.setAttribute('cx', cx); l2.setAttribute('cy', bandMid);
-    // 靠边时改对齐，避免字被画布切掉
-    const anc = cx < 150 ? 'start' : (cx > W - 150 ? 'end' : 'middle');
-    const nCars = Math.round(qq * 2 / D.geometry.park);
-    tLab.setAttribute('text-anchor', anc);
-    tLab.setAttribute('x', cx + (anc === 'start' ? 4 : (anc === 'end' ? -4 : 0)));
-    tLab.textContent = qq < 1 ? '队尾 · 无排队' : `队尾 −${Math.round(qq)} m`;
-    tSub.setAttribute('text-anchor', anc === 'end' ? 'end' : 'start');
-    tSub.setAttribute('x', cx + (anc === 'end' ? -4 : 4));
-    tSub.setAttribute('y', Y0 - 30);
-    tSub.textContent = qq < 1 ? ''
-      : over ? `约 ${nCars} 辆 · 已越出你标注的 −404`
-      : `约 ${nCars} 辆压在这段`;
+    /* --- 标线：两侧实线 + 中间虚线 --- */
+    [-LANE_M, LANE_M].forEach(off => {
+      const end = off > 0 ? S_TP : S_END;
+      s += `<path d="${poly(along(projM, S_BEG, end, off))}" fill="none"
+             stroke="#404b5a" stroke-width="1" stroke-opacity=".95"/>`;
+    });
+    s += `<path d="${poly(along(projM, S_BEG, S_TP - 3, 0))}" fill="none"
+           stroke="#5f6e80" stroke-width="1" stroke-dasharray="9 9" stroke-opacity=".75"/>`;
+    const e1 = projM(S_TP, LANE_M), e2 = projM(S_END, 0);
+    s += `<path d="M${fy(e1[0])},${fy(e1[1])} L${fy(e2[0])},${fy(e2[1])}"
+           stroke="#404b5a" stroke-width="1" stroke-opacity=".95"/>`;
+
+    /* --- 排队热区 + 车辆（一起被同一个 clip 裁，随队尾伸缩） --- */
+    s += `<g clip-path="url(#qc-${id})">`;
+    s += `<path d="${poly(along(projM, S_BEG, 0, 0))}" fill="none"
+           stroke="url(#qg-${id})" stroke-width="${(lw*2 + 6).toFixed(1)}" stroke-linecap="butt"/>`;
+    const cl = CAR_L * SC, cw = CAR_W * SC;
+    let nPainted = 0;
+    CARLIST.forEach(c => {
+      const sc = c[0], u1 = c[1], ang = c[2];
+      if (sc < sFrom - 4 || sc > sTo + 4) return;
+      nPainted++;
+      const x = xOf(sc), y = yOf(u1);
+      s += `<rect x="${(-cl/2).toFixed(1)}" y="${(-cw/2).toFixed(1)}"
+             width="${cl.toFixed(1)}" height="${cw.toFixed(1)}" rx="${(cw*0.3).toFixed(1)}"
+             fill="#c1493f" stroke="#0a0d12" stroke-width=".55"
+             transform="translate(${fy(x)},${fy(y)}) rotate(${ang.toFixed(1)})"/>`;
+    });
+    s += `</g>`;
+
+    /* --- 灯北走廊里的车：按当前 link 格数往北铺 --- */
+    s += `<g id="lk-${id}">`;
+    CARLINK.forEach((c, i) => {
+      const sc = c[0], u1 = c[1], ang = c[2];
+      if (sc < sFrom - 4 || sc > sTo + 4) return;
+      const x = xOf(sc), y = yOf(u1);
+      // 前 nLink 辆不透明，其余藏起来 —— 靠 opacity 切换比重建 DOM 便宜
+      s += `<rect data-i="${i}" x="${(-cl/2).toFixed(1)}" y="${(-cw/2).toFixed(1)}"
+             width="${cl.toFixed(1)}" height="${cw.toFixed(1)}" rx="${(cw*0.3).toFixed(1)}"
+             fill="#6d4b48" stroke="#0a0d12" stroke-width=".55"
+             transform="translate(${fy(x)},${fy(y)}) rotate(${ang.toFixed(1)})"/>`;
+    });
+    s += `</g>`;
+
+    /* --- 行车方向箭头（合流段以北，这里不排队） --- */
+    [[10, 34], [70, 94], [128, 152]].forEach(ab => {
+      if (ab[1] > S_TP - 4) return;
+      const a = projM(ab[0], 0), b = projM(ab[1], 0);
+      if (!a || !b) return;
+      s += `<path d="M${fy((a[0]+b[0])/2 - 3)},${fy(a[1] - 3.2)} l4.5,0 l0,6.4 l-4.5,0 z"
+             fill="#5f6e80" opacity=".55"/>`;
+      s += `<path d="M${fy((a[0]+b[0])/2 + 1)},${fy(a[1] - 4.6)} l5.5,4.6 l-5.5,4.6 z"
+             fill="#5f6e80" opacity=".55"/>`;
+    });
+
+    /* --- 红绿灯：右侧路肩上的一个信号头 --- */
+    const lg = projM(0, LANE_M + 2.6);
+    if (lg){
+      const r0 = cursor ? 4.6 : 7.5;
+      s += `<circle cx="${fy(lg[0])}" cy="${fy(lg[1])}" r="${r0}" fill="#e2574c" opacity=".20" filter="url(#gl-${id})"/>`;
+      s += `<circle cx="${fy(lg[0])}" cy="${fy(lg[1])}" r="${cursor ? 2.4 : 3.6}"
+             fill="#ff7164" stroke="#0a0d12" stroke-width="1.2"/>`;
+    }
+
+    /* --- 闸门：不落杆，只画一道虚线 --- */
+    const ga = projM(g.gate, -LANE_M - 1.2), gb = projM(g.gate, LANE_M + 1.2);
+    if (ga && gb){
+      s += `<line x1="${fy(ga[0])}" y1="${fy(ga[1])}" x2="${fy(gb[0])}" y2="${fy(gb[1])}"
+             stroke="#d9a13b" stroke-width="1.2" stroke-dasharray="3 3" opacity=".7"/>`;
+    }
+
+    /* --- 断面节点：标签统一放在路带下方，两行交错避让 --- */
+    const yRow = [yRow0, yRow1];
+    cfg.nodes.forEach(n => {
+      const p = projM(n.s, 0); if (!p) return;
+      const ly = yRow[n.row];
+      s += `<line x1="${fy(p[0])}" y1="${fy(p[1])}" x2="${fy(p[0])}" y2="${fy(ly - 12)}"
+             stroke="${n.c}" stroke-width="1" stroke-opacity=".32"/>`;
+      s += `<circle cx="${fy(p[0])}" cy="${fy(p[1])}" r="${cursor ? 3.4 : 4.6}"
+             fill="${n.c}" stroke="#0a0d12" stroke-width="1.4"/>`;
+      s += `<text x="${fy(p[0])}" y="${ly}" font-size="12" text-anchor="${n.anc}">
+             <tspan fill="${n.c}" font-weight="600">${n.t}</tspan><tspan
+               fill="#6b7a8c" font-size="10.5" dx="6">${n.tag}</tspan></text>`;
+    });
+
+    /* --- 段长标尺 --- */
+    if (ruler){
+      const yR = yRuler;
+      const SEG = [
+        [g.tail, 0, '404 m · 排队段', '#e2574c'],
+        [0, g.split, '80 m', '#8b9aad'],
+        [g.split, g.gate, '43 m', '#8b9aad'],
+        [g.gate, g.merge, '43 m', '#8b9aad'],
+      ];
+      SEG.forEach(sg => {
+        const x1 = xOf(sg[0]), x2 = xOf(sg[1]);
+        s += `<line x1="${fy(x1)}" y1="${yR}" x2="${fy(x2)}" y2="${yR}"
+               stroke="${sg[3]}" stroke-width="2" opacity=".45"/>`;
+        [x1, x2].forEach(x => {
+          s += `<line x1="${fy(x)}" y1="${yR-4}" x2="${fy(x)}" y2="${yR+4}"
+                 stroke="${sg[3]}" stroke-width="1.2" opacity=".45"/>`;
+        });
+        s += `<text x="${fy((x1+x2)/2)}" y="${yR+16}" fill="${sg[3]}" font-size="10.5"
+               text-anchor="middle" opacity=".9">${sg[2]}</text>`;
+      });
+    }
+
+    /* --- 南北标注：挪到底部一行，顶部整条留给队尾游标的动态标签 --- */
+    const ny = yNS;
+    s += `<text x="${padL}" y="${ny}" fill="#63707f" font-size="11">岛外 · 南</text>`;
+    s += `<text x="${W - padR}" y="${ny}" fill="#3fb950" font-size="11" text-anchor="end">岛内 · 北 →</text>`;
+
+    /* --- 比例尺 --- */
+    let barM = 10;
+    [10, 20, 50, 100, 200, 500].forEach(c => {
+      if (Math.abs(c*SC - 110) < Math.abs(barM*SC - 110)) barM = c;
+    });
+    const barPx = barM * SC, bx = padL, by = yBar;
+    s += `<line x1="${bx}" y1="${by}" x2="${fy(bx+barPx)}" y2="${by}" stroke="#4a5a70" stroke-width="1.5"/>`;
+    [0, barPx].forEach(dx => {
+      s += `<line x1="${fy(bx+dx)}" y1="${by-4}" x2="${fy(bx+dx)}" y2="${by+4}" stroke="#4a5a70" stroke-width="1.5"/>`;
+    });
+    s += `<text x="${fy(bx+barPx+8)}" y="${by+4}" fill="#63707f" font-size="10">${barM} m</text>`;
+    s += `<text x="${bx}" y="${by-11}" fill="#4a5a70" font-size="9.5">等比 ${SC.toFixed(2)} px/m</text>`;
+
+    s += `</g></svg>`;
+
+    const host = document.getElementById(id);
+    host.innerHTML = s;
+
+    const svgEl = host.querySelector('svg');
+    BOUNDS.H = H; BOUNDS.bandBot = bandBot; BOUNDS.bandTop = y0;
+    BOUNDS.cars = nPainted; BOUNDS.SC = SC;
+    const ref = { id, svg: svgEl, W, padL, padR, xOf, bounds: BOUNDS };
+    if (cursor){
+      const NSX = 'http://www.w3.org/2000/svg';
+      const grp = svgEl.querySelector(`#rtg-${id}`);
+      const gCur = document.createElementNS(NSX, 'g');
+      const mk = (tag, at) => {
+        const el = document.createElementNS(NSX, tag);
+        for (const k in at) el.setAttribute(k, at[k]);
+        gCur.appendChild(el); return el;
+      };
+      const line = mk('line', { y1: y0 - 8, y2: bandBot + 8, stroke:'#ffd479',
+        'stroke-width':1.5, 'stroke-dasharray':'4 4', opacity:.8 });
+      const dot = mk('circle', { cy: (y0 + bandBot) / 2, r:4.6, fill:'#ffd479',
+        stroke:'#0a0d12', 'stroke-width':1.8 });
+      const t1 = mk('text', { y: y0 - 30, fill:'#ffd479', 'font-size':11.5, 'font-weight':600 });
+      const t2 = mk('text', { y: y0 - 16, fill:'#b08f4a', 'font-size':10.5 });
+      grp.appendChild(gCur);
+      ref.cur = { line, dot, t1, t2 };
+    }
+    ref.lk = svgEl.querySelector(`#lk-${id}`);
+    REFS.push(ref);
+  }
+
+  /* ---------- 上：全程概览（真比例，1:20） ---------- */
+  panel({
+    id: 'plan', label: '瓶颈链路平面俯视图（全程真比例）',
+    W: 1000, padL: 46, padR: 46,
+    sFrom: g.tail, sTo: g.merge, stub: 34,
+    uFrom: -4.5, uTo: 27.5, y0: 66, cursor: true, ruler: true,
+    nodes: [
+      { s:g.tail,  t:'排队末端', tag:'115 车', c:'#e2574c', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',   tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:g.split, t:'分流点',   tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
+      { s:g.gate,  t:'闸门',     tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
+      { s:g.merge, t:'2 并 1',   tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+    ],
+  });
+
+  /* ---------- 下：瓶颈段放大（每辆车都看得清） ---------- */
+  panel({
+    id: 'planZ', label: '瓶颈段放大：红绿灯到合流点',
+    W: 1000, padL: 62, padR: 62,
+    sFrom: -26, sTo: g.merge, stub: 30,
+    uFrom: -5.5, uTo: 28, y0: 58, cursor: false, ruler: false,
+    nodes: [
+      { s:-24,     t:'排队队尾方向', tag:'← 404m', c:'#e2574c', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',       tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:g.split, t:'分流点',       tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
+      { s:g.gate,  t:'闸门不落杆',   tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
+      { s:g.merge, t:'2 并 1',       tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+    ],
+  });
+
+  document.getElementById('planNote').innerHTML =
+    `两条车道各 ${LANE_M}m 宽、车 ${CAR_L}×${CAR_W}m，按 7m 车头间距一格格摆 —— ` +
+    `404m 正好压 ${D.geometry.n_vis} 辆，就是图上红色的那一片。` +
+    `侧车道在 +80 分叉、向东凸出最多 15m 再收回，就是你圈的「这是个弯路」。`;
+
+  /* --- 队尾游标：由「一天怎么堆起来」那一节的悬停驱动 --- */
+  window.PLANTAIL = function(q){
+    const qq = Math.max(0, Math.min(q, 660));
+    const nCars = Math.round(qq * 2 / SP);
+    REFS.forEach(r => {
+      // 队列超过 −404 时几何就没了，裁切与游标一起夹在左边界，不在空白处画假车
+      const cut = Math.max(r.xOf(-qq), r.padL);
+      const rc = r.svg.querySelector(`#qcR-${r.id}`);
+      if (rc){
+        rc.setAttribute('x', cut.toFixed(1));
+        rc.setAttribute('width', Math.max(0, r.W - cut).toFixed(1));
+      }
+      if (!r.cur) return;
+      const over = qq > Math.abs(g.tail) + 0.5;
+      const cx = cut;
+      r.cur.line.setAttribute('x1', cx); r.cur.line.setAttribute('x2', cx);
+      r.cur.dot.setAttribute('cx', cx);
+      // 靠边时改对齐，避免字被画布切掉
+      const anc = cx < 190 ? 'start' : (cx > r.W - 190 ? 'end' : 'middle');
+      const dx = anc === 'start' ? 6 : (anc === 'end' ? -6 : 0);
+      [r.cur.t1, r.cur.t2].forEach(t => {
+        t.setAttribute('text-anchor', anc);
+        t.setAttribute('x', cx + dx);
+      });
+      r.cur.t1.textContent = qq < 1 ? '队尾 · 无排队' : `队尾 −${Math.round(qq)} m`;
+      r.cur.t2.textContent = qq < 1 ? ''
+        : over ? `约 ${nCars} 辆 · 已越出你标注的 −404`
+        : `约 ${nCars} 辆车压在这里`;
+    });
     return nCars;
   };
+  /* --- 灯北走廊占用：n 格就点亮 n 辆，其余藏着 --- */
+  window.LINKFILL = function(n){
+    const nn = Math.max(0, Math.min(Math.round(n || 0), CARLINK.length));
+    REFS.forEach(r => {
+      if (!r.lk || !r.lk.children) return;
+      r.lk.children.forEach(rc => {
+        const i = +(rc.getAttribute ? rc.getAttribute('data-i') : rc.attrs['data-i']);
+        if (rc.style) rc.style.opacity = (i < nn) ? 1 : 0;
+      });
+    });
+    return nn;
+  };
+
   // 初始停在你到队尾那一刻的快照
   const iRef0 = D.series.xs_min.findIndex(v => v >= (7 + 46/60 - D.meta.t0) * 60);
-  window.PLANTAIL(D.series.queue[Math.max(0, iRef0)]);
+  const i0 = Math.max(0, iRef0);
+  window.PLANTAIL(D.series.queue[i0]);
+  window.LINKFILL(D.series.link ? D.series.link[i0] : 0);
 })();
-
 /* ============ 地图（可选增强：有 key 才加载） ============ */
 (function map(){
   const K = window.TENCENT_MAP_KEY || '';
@@ -660,14 +838,16 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     dq.setAttribute('cx', X(i)); dq.setAttribute('cy', Yq(q));
     dl.setAttribute('cx', X(i)); dl.setAttribute('cy', Yl(lam));
     cur.style.display = '';
-    // 联动上面的俯视图：队尾游标跟着走
+    // 联动上面的俯视图：队尾游标 + 灯北走廊里的车一起动
     if (window.PLANTAIL) window.PLANTAIL(q);
+    if (window.LINKFILL) window.LINKFILL(S.link ? S.link[i] : 0);
     const nCars = Math.round(q*2/D.geometry.park);
     const wait = nCars / D.meta.mu_merge * 60;
     HOV.show(
       `<div class="hrow"><span>时刻</span><b>${fmtHM(m)}</b></div>
        <div class="hrow"><span>队列</span><b>${q} m</b></div>
        <div class="hrow"><span>约</span><b>${nCars} 车</b></div>
+       <div class="hrow"><span>灯北链路</span><b>${S.link ? S.link[i] : 0} / ${D.geometry.n_link} 格</b></div>
        <div class="hrow"><span>到达 λ</span><b>${lam} veh/h</b></div>
        <div class="hrow"><span>预计通过</span><b>${wait.toFixed(1)} min</b></div>`,
       evt.clientX, evt.clientY);
@@ -676,6 +856,7 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     cur.style.display='none'; HOV.hide();
     // 松手后回到「你到队尾那一刻」，不留下悬空游标
     if (window.PLANTAIL) window.PLANTAIL(S.queue[Math.max(0, iRef)]);
+    if (window.LINKFILL) window.LINKFILL(S.link ? S.link[Math.max(0, iRef)] : 0);
   });
 })();
 
