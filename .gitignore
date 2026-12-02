@@ -10,6 +10,10 @@ _probe.html
 _probe*.html
 _mkprobe.py
 
+# 地图原型：走本机 127.0.0.1 代理，只在本地预览有意义，
+# 推到 Pages 占位符不会被替换，必然白屏。产物不入库，模板和生成脚本入库。
+site/map_proto.html
+
 .DS_Store
 Thumbs.db
 .idea/

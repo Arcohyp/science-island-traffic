@@ -50,11 +50,37 @@
 data/points.json        10 个手工标注点（GCJ-02），链路几何的唯一来源
 data/daily.json         每日观测：到达队尾的时刻 + 距离
 model/traffic_model.py  仿真引擎（可 import）
+model/geo.py            s 里程 ↔ GCJ-02 经纬度，用 10 个标注点当骨架插值
+model/lane_change.py    换道博弈（NaSch 元胞 + 双队列 JSQ + 用户均衡）
 model/report.py         七节报告 → 导出 site/data.json
 model/daily.py          每日观测 → 逐日反解 → 波动统计
+model/build_map.py      生成独立地图原型 site/map_proto.html（本机预览用）
 site/index.template.html  看板模板（__DATA__ 占位）
 build_site.py           把 data.json 内嵌进模板，产出单文件 index.html
 ```
+
+## 地图（可选）
+
+看板里「叠到真地图上」那一块**默认是隐藏的**，因为纯静态托管没有后端，
+不能替你把 key 藏在服务端。要开的话：
+
+1. 到[腾讯位置服务控制台](https://lbs.qq.com/dev/console/application/mine) 建一个应用，
+   勾选 **WebServiceAPI + JavaScript API GL**，拿到 key。
+2. 在该 key 的「域名白名单」里加上你的站点域名，例如 `arcohyp.github.io`
+   —— 不加会被拒（返 111 鉴权失败，地图空白）。
+3. 编辑 `site/index.template.html`，把这一行里的占位符换成你的 key：
+
+   ```html
+   window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服务开放平台 and replace this placeholder';
+   ```
+
+4. `python build_site.py` 重建。
+
+没填 key 时，脚本第一行就 `return`，SDK 根本不会加载，页面其余部分完全不受影响。
+**前端明文 key 是可以被嗅探的**，个人项目靠域名白名单就够了；要做商用必须走后端签名。
+
+地图用的几何和俯视图是同一套，只是单位从「米」换成「度」——
+`model/report.py` 里的 `map_export()` 用 `geo.to_gcj()` 转换后再导出到 `D.geo`。
 
 ## 重建
 

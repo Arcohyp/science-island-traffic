@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>科学岛南门 · 地图原型</title>
+<style>
+  :root{--bg:#0c1017;--panel:#131922;--line:#232c38;--fg:#e6e9ee;--fg2:#9aa7b8;
+        --red:#e2574c;--green:#3fb950;--amber:#d9a13b;--blue:#4d9ff2;}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);
+    font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC",sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  .sub{color:var(--fg2);font-size:13px;margin-bottom:16px}
+  .stage{position:relative;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#0f141b}
+  #map{width:100%;height:660px}
+  .hud{position:absolute;left:14px;bottom:14px;background:rgba(15,20,27,.9);
+    border:1px solid var(--line);border-radius:9px;padding:11px 14px;font-size:12.5px;
+    color:var(--fg2);line-height:1.85;backdrop-filter:blur(6px)}
+  .hud b{color:var(--fg)}
+  .lg{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--fg2);margin-top:12px}
+  .lg i{display:inline-block;width:16px;height:4px;border-radius:2px;margin-right:6px;vertical-align:3px}
+  .kv{position:absolute;right:14px;top:14px;display:flex;flex-direction:column;gap:8px}
+  .kv div{background:rgba(15,20,27,.9);border:1px solid var(--line);border-radius:9px;
+    padding:8px 13px;font-size:11px;color:#63707f;backdrop-filter:blur(6px);letter-spacing:.3px}
+  .kv b{display:block;font-size:19px;color:var(--fg);font-variant-numeric:tabular-nums;letter-spacing:0}
+  .kv .r b{color:var(--red)}.kv .g b{color:var(--green)}.kv .a b{color:var(--amber)}
+</style>
+<!-- 1. 代理配置必须在 SDK 之前；key 由 WorkBuddy 后端持有，前端零 key -->
+<script type="text/javascript">
+  window._TMapSecurityConfig = {
+    serviceHost: 'http://127.0.0.1:__WB_HTTP_PORT__/_TMapService/_wbt/__WB_TMAP_SECRET__',
+  };
+</script>
+<!-- 2. 官方 CDN，不带 key 参数 -->
+<script src="https://map.qq.com/api/gljs?v=1.exp"></script>
+</head>
+<body>
+<div class="wrap">
+  <h1>科学岛南门 · 瓶颈链路</h1>
+  <div class="sub">真实底图叠加模型几何 · GCJ-02 · 南北向 570m</div>
+
+  <div class="stage">
+    <div id="map"></div>
+
+    <div class="kv">
+      <div class="r"><b>1650</b>2并1 能力 veh/h</div>
+      <div class="g"><b>1978</b>红绿灯能力 veh/h</div>
+      <div class="a"><b>2019</b>峰值需求 veh/h</div>
+    </div>
+
+    <div class="hud">
+      <b>南 ← 排队段 404m → 红绿灯 → 双车道 166m → 2并1</b><br>
+      侧车道在分流点(+80)分出，闸门(+123)不落杆，合流在(+166)交替放行
+    </div>
+  </div>
+
+  <div class="lg">
+    <span><i style="background:#e2574c"></i>排队段 -404 → 0</span>
+    <span><i style="background:#3fb950"></i>主车道 0 → 166</span>
+    <span><i style="background:#4d9ff2"></i>侧车道 80 → 166</span>
+    <span><i style="background:#d9a13b"></i>关键断面</span>
+  </div>
+</div>
+
+<script>
+/* 几何从 Python 端导出，这里只做渲染 */
+const G = {
+  main: __MAIN__,
+  offset: __OFFSET__,
+  side: __SIDE__,
+  nodes: __NODES__
+};
+
+const map = new TMap.Map('map', {
+  center: new TMap.LatLng(G.main[Math.floor(G.main.length*0.62)][0],
+                          G.main[Math.floor(G.main.length*0.62)][1]),
+  zoom: 17,
+  pitch: 0,
+  rotation: 0,
+});
+
+const LL = a => a.map(p => new TMap.LatLng(p[0], p[1]));
+
+/* 排队段（红，粗） */
+const queued = G.main.filter(p => p[2] <= 0.5);
+new TMap.MultiPolyline({
+  map,
+  styles: {
+    q: new TMap.PolylineStyle({ color:'#e2574c', width:7, borderWidth:2,
+        borderColor:'#ffffff', lineCap:'round', showArrow:true }),
+  },
+  geometries: [{ id:'q', styleId:'q', paths: LL(queued) }],
+});
+
+/* 主车道（绿） */
+new TMap.MultiPolyline({
+  map,
+  styles: {
+    m: new TMap.PolylineStyle({ color:'#3fb950', width:7, borderWidth:2,
+        borderColor:'#ffffff', lineCap:'round', showArrow:true }),
+  },
+  geometries: [{ id:'m', styleId:'m', paths: LL(G.main.filter(p => p[2] > 0.5)) }],
+});
+
+/* 侧车道（蓝） */
+new TMap.MultiPolyline({
+  map,
+  styles: {
+    s: new TMap.PolylineStyle({ color:'#4d9ff2', width:6, borderWidth:2,
+        borderColor:'#ffffff', lineCap:'round', showArrow:true, dashArray:[6,4] }),
+  },
+  geometries: [{ id:'s', styleId:'s', paths: LL(G.side) }],
+});
+
+/* 排队的车：按 7m/车 沿排队段摆点，共 57 辆（两车道并排合 115 辆，这里画其中一条） */
+const cars = [];
+for (let k = 0; k < 57; k++){
+  const s = -404 + 7 * k + 3.5;
+  let best = G.main[0];
+  G.main.forEach(p => { if (Math.abs(p[2]-s) < Math.abs(best[2]-s)) best = p; });
+  cars.push({ id:'c'+k, styleId:'c', position:new TMap.LatLng(best[0], best[1]) });
+}
+new TMap.MultiMarker({
+  map,
+  styles: {
+    c: new TMap.MarkerStyle({ width:4, height:4, anchor:{x:2,y:2},
+      src:'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">' +
+        '<circle cx="2" cy="2" r="2" fill="#ffffff" stroke="#e2574c" stroke-width="1"/></svg>') }),
+  },
+  geometries: cars,
+});
+
+/* 断面节点 */
+const dot = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22">' +
+  '<circle cx="11" cy="11" r="8" fill="#d9a13b" stroke="#fff" stroke-width="3"/></svg>');
+
+new TMap.MultiMarker({
+  map,
+  styles: {
+    n: new TMap.MarkerStyle({ width:22, height:22, anchor:{x:11,y:11}, src:dot }),
+  },
+  geometries: G.nodes.map(n => ({
+    id: n.id, styleId:'n', position: new TMap.LatLng(n.lat, n.lon)
+  })),
+});
+
+new TMap.MultiLabel({
+  map,
+  styles: {
+    lb: new TMap.LabelStyle({ color:'#1a2230', size:12, offset:{x:0,y:-16},
+        backgroundColor:'rgba(255,255,255,.94)', borderColor:'#d9a13b',
+        borderWidth:1, borderRadius:4, padding:'3px 7px' }),
+  },
+  geometries: G.nodes.map(n => ({
+    id: n.id, styleId:'lb', position: new TMap.LatLng(n.lat, n.lon), content: n.label
+  })),
+});
+
+/* 自适应视野 */
+const all = G.main.concat(G.side).map(p => new TMap.LatLng(p[0], p[1]));
+map.fitBounds(new TMap.LatLngBounds(
+  all.reduce((a,p)=>[Math.min(a[0],p.lat),Math.min(a[1],p.lng)],[90,180]),
+  all.reduce((a,p)=>[Math.max(a[0],p.lat),Math.max(a[1],p.lng)],[-90,0])
+), { padding: 70 });
+</script>
+</body>
+</html>

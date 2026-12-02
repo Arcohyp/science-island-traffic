@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
+import geo
+from lane_change import Island, fair_share, quota_phi
 from traffic_model import (N_LINK, N_SIDE, N_VIS, PARK, S_GATE, S_MERGE,
                            S_SPLIT, S_TAIL, Params, at, cars_per_hour_over,
                            fit_lambda_peak, hm, simulate, smooth)
@@ -19,6 +22,173 @@ from traffic_model import (N_LINK, N_SIDE, N_VIS, PARK, S_GATE, S_MERGE,
 ROOT = pathlib.Path(__file__).parent.parent
 BAR = "=" * 88
 T_REF = 7 + 46 / 60
+
+
+def export_track(s_from: float, s_to: float, side: bool = False,
+                 step: float = 5.0) -> list[list]:
+    """采样车道中心线，返回 [[E, N, s], ...]。
+
+    坐标是局部 ENU（米），不是经纬度 —— 网页画的是俯视图，
+    平面内直接用米当单位最省事，也避免前端再做投影。
+    """
+    lane = geo.side_lane if side else geo.main_lane
+    n = max(2, int(abs(s_to - s_from) / step) + 1)
+    out = []
+    for i in range(n):
+        s = s_from + (s_to - s_from) * i / (n - 1)
+        e, nn = lane(s)
+        out.append([round(e, 2), round(nn, 2), round(s, 1)])
+    return out
+
+
+def export_side_offset(off: float = 7.0, step: float = 5.0) -> list[list]:
+    """主车道向右侧偏移 off 米 —— 画双车道走廊的另一条边。"""
+    n = int((S_MERGE - 0) / step) + 1
+    out = []
+    for i in range(n):
+        s = 0 + S_MERGE * i / (n - 1)
+        e, nn = geo.main_lane(s)
+        de, dn = geo.lance_normal(s)
+        out.append([round(e + de * off, 2), round(nn + dn * off, 2), round(s, 1)])
+    return out
+
+
+def export_layout() -> dict:
+    """把主轴旋转到竖直，算出网页 SVG 的 viewBox 尺寸。
+
+    为什么要旋转：真实道路在 ENU 里是倾斜 30° 的（队尾在东南、合流在西北），
+    斜着画会浪费大片画布，标注也没法水平排。旋到竖直后，
+    「南在上游、北在下游」这个直觉方向反而更直观 —— 车是从下往上开的。
+
+    返回的坐标仍是米，前端按 1:1 映射到 px，不做二次缩放。
+    """
+    pts = []
+    for i in range(0, 241):
+        s = S_TAIL + (S_MERGE - S_TAIL) * i / 240
+        pts.append(geo.main_lane(s))
+    for i in range(0, 61):
+        s = S_SPLIT + (S_MERGE - S_SPLIT) * i / 60
+        pts.append(geo.side_lane(s))
+    for i in range(0, 61):
+        s = 0 + S_MERGE * i / 60
+        e, nn = geo.main_lane(s)
+        de, dn = geo.lance_normal(s)
+        pts.append((e + de * 7.0, nn + dn * 7.0))
+
+    (e0, n0), (e1, n1) = geo.main_lane(S_TAIL), geo.main_lane(S_MERGE)
+    de_, dn_ = e1 - e0, n1 - n0
+    L = math.hypot(de_, dn_) or 1.0
+    # 主轴的竖直单位向量（指向上游 = 队尾方向）
+    ue, un = -de_ / L, -dn_ / L
+
+    proj = [(e * ue + nn * un, -e * un + nn * ue) for e, nn in pts]
+    vs = [a for a, _ in proj]
+    us = [b for _, b in proj]
+    vmin, vmax = min(vs), max(vs)
+    umin, umax = min(us), max(us)
+
+    # 旋转角（度）：把主轴从 ENU 转到竖直需要转多少
+    rot = -math.degrees(math.atan2(ue, un))
+
+    return {
+        "rot_deg": round(rot, 2),
+        "u_axis": [round(ue, 5), round(un, 5)],
+        "extent": {"v": [round(vmin, 1), round(vmax, 1)],
+                   "u": [round(umin, 1), round(umax, 1)],
+                   "w": round(umax - umin, 1), "h": round(vmax - vmin, 1)},
+    }
+
+
+def map_export() -> dict:
+    """导出真实经纬度折线，供网页叠加到腾讯地图底图上。
+
+    和 export_track 的区别：那边给的是局部 ENU（米，画俯视图），
+    这边给的是 GCJ-02（度，喂地图 SDK）。同一套几何，两种单位。
+    步长放宽到 6~8m —— 460px 高的地图上，6m 只有一个像素。
+    """
+    def line(s_from: float, s_to: float, step: float,
+             side: bool = False, off: float = 0.0) -> list[list]:
+        lane = geo.side_lane if side else geo.main_lane
+        n = max(2, int(abs(s_to - s_from) / step) + 1)
+        pts = []
+        for i in range(n):
+            s = s_from + (s_to - s_from) * i / (n - 1)
+            e, nn = lane(s)
+            if off:
+                de, dn = geo.lance_normal(s)
+                e, nn = e + de * off, nn + dn * off
+            lat, lon = geo.to_gcj(e, nn)
+            pts.append([round(lat, 6), round(lon, 6), round(s, 1)])
+        return pts
+
+    nodes = []
+    for s, kid, label in ((S_TAIL, "tail", "排队末端 115 车"),
+                          (0.0, "light", "红绿灯 1978"),
+                          (S_SPLIT, "split", "分流点 +80"),
+                          (S_GATE, "gate", "闸门 +123"),
+                          (S_MERGE, "merge", "2 并 1 · 1650 ★")):
+        e, nn = geo.main_lane(s)
+        lat, lon = geo.to_gcj(e, nn)
+        nodes.append({"id": kid, "label": label,
+                      "lat": round(lat, 6), "lon": round(lon, 6)})
+
+    mid_s = (S_TAIL + S_MERGE) / 2
+    e0, n0 = geo.main_lane(mid_s)
+    clat, clon = geo.to_gcj(e0, n0)
+    return {
+        "center": [round(clat, 6), round(clon, 6)],
+        "main": line(S_TAIL, S_MERGE, 8.0),
+        "offset": line(0.0, S_MERGE, 8.0, off=7.0),
+        "side": line(S_SPLIT, S_MERGE, 6.0, side=True),
+        "nodes": nodes,
+    }
+
+
+def lane_change_export() -> dict:
+    """跑换道博弈，抽出网页要用的三组结论。
+
+    只跑必要的几组 φ / cut_rate，控制在 10 秒量级 ——
+    这函数在每次 rebuild 时都会执行，不能拖太久。
+    """
+    mu_half = fair_share()
+
+    # ① 收益时间剖面：每 60s 一桶，看「省多少秒」怎么随进入时刻衰减
+    r = Island(phi=0.45, guard=True).run(40)
+    prof = []
+    for t, am, as_, nm, ns in r.buckets[:10]:
+        if am != am or as_ != as_:
+            continue
+        prof.append({"t": round(t), "main": round(am, 1),
+                     "side": round(as_, 1), "gain": round(am - as_, 1)})
+    side_fill = round(r.side_fill) if r.side_fill else None
+
+    # ② 稳态：φ 想并多少，实际并成多少（锁死 50%）
+    steady = []
+    for phi in (0.1, 0.3, 0.45, 0.7, 1.0):
+        rr = Island(phi=phi, guard=True).run(40)
+        steady.append({"phi_want": phi, "phi_real": round(rr.phi, 2),
+                       "t_main": round(rr.t_main, 1), "t_side": round(rr.t_side, 1),
+                       "gain": round(rr.gain, 1), "q_up": rr.q_up})
+
+    # ③ 插队：唯一有负外部性的行为
+    cut = []
+    b0 = None
+    for cr in (0.0, 0.05, 0.10, 0.20):
+        rr = Island(phi=0.45, cut_rate=cr, guard=True).run(40)
+        if b0 is None:
+            b0 = (rr.mu_eff, rr.q_up)
+        cut.append({"rate": cr, "mu": round(rr.mu_eff),
+                    "mu_pct": round((rr.mu_eff / b0[0] - 1) * 100, 1),
+                    "q_up": rr.q_up, "q_delta": rr.q_up - b0[1]})
+
+    return {
+        "mu_half": mu_half,
+        "side_fill": side_fill,
+        "profile": prof,
+        "steady": steady,
+        "cut": cut,
+        "max_gain": max((b["gain"] for b in prof[:4]), default=0),
+    }
 
 
 def main(export: bool = True):
@@ -173,6 +343,16 @@ def main(export: bool = True):
             "wait": [{"L": L, "n": round(L * 2 / PARK),
                       "min": round(cars_per_hour_over(L * 2 / PARK, p.mu_merge), 1)}
                      for L in (200, 300, 404, 500, 600)],
+            # 真实平面几何（局部 ENU 米）。网页用它画俯视图，不再用手绘示意。
+            "track": {
+                "main": export_track(S_TAIL, S_MERGE),
+                "offset": export_side_offset(7.0),
+                "side": export_track(S_SPLIT, S_MERGE, side=True, step=4.0),
+            },
+            "layout": export_layout(),
+            # 同一套几何的 GCJ-02 版本，供地图 SDK 使用（可选增强，无 key 时前端整块隐藏）
+            "geo": map_export(),
+            "lane_change": lane_change_export(),
         }
         dst = ROOT / "site" / "data.json"
         # newline="\n" 必须显式指定：Windows 默认写 CRLF，会与 .gitattributes 的 LF 冲突，
