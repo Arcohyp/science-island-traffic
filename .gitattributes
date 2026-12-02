@@ -1,0 +1,6 @@
+# 统一用 LF，避免跨平台 CRLF 产生无意义 diff
+* text=auto eol=lf
+
+# 二进制
+*.png binary
+*.jpg binary

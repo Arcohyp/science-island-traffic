@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 构建/调试临时产物
+_shot.png
+_dom*.html
+_probe.html
+_probe*.html
+_mkprobe.py
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
