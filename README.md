@@ -233,10 +233,39 @@ model/lane_change.py    换道博弈（侧道期权定价 + 单车道对照）
 model/degeneracy.py     简并脊线 / 放大器的命令行视图（实现已移入 traffic_model.py）
 model/report.py         八节报告 → 导出 site/data.json（含 ridge 一节的全部数据）
 model/daily.py          每日观测 → 逐日反解 → 波动统计
+model/compare.py        两次观测的守恒分解（侧道让出多少 + 时间解释多少 = 队尾差值）
 model/build_map.py      生成独立地图原型 site/map_proto.html（本机预览用）
 site/index.template.html  看板模板（__DATA__ 占位）
 build_site.py           把 data.json 内嵌进模板，产出单文件 index.html
+
+model/_plan_block.js    俯视图那两段（全程概览 / 瓶颈段放大）的渲染代码，构建时内联进模板
+model/_smoke.js         冒烟测试：用 DOM shim 把页面脚本跑一遍，查 NaN 坐标、查各块是否填充
+model/_browser_check.py 真浏览器校验：无头 Edge 真跑一遍，四道闸（见下）
+model/render_plan.py    把两张俯视图截图成 PNG，肉眼验收用（可选，需要 Edge）
+model/_dump_svg.js      从页面里抽出生成的 SVG / DOM 文本，供上面两个脚本核对
 ```
+
+### 校验脚本之间是什么关系
+
+三个脚本查的东西不重叠，缺一层就会漏：
+
+| 脚本 | 跑在哪 | 能查 | 查不到 |
+|---|---|---|---|
+| `_smoke.js` | Node + 极简 DOM shim | NaN/越界坐标、字段缺失、数值量级是否离谱 | 真浏览器 API 差异（`children` 是数组 vs `HTMLCollection`）、跨 IIFE 作用域错误 |
+| `_browser_check.py` | 无头 Edge（真 Chromium） | 未捕获异常、每块是否真有内容、正文里有没有 `undefined`/`NaN` | 对不对（只查"有没有"和"脏没脏"） |
+| `render_plan.py` | 无头 Edge 截图 | 图画出来"像不像"、车有没有叠在闸门上 | 数值 |
+
+`_browser_check.py` 的四道闸，按顺序：
+
+1. **无未捕获异常** —— `page.on('pageerror')` 一条都不许有
+2. **每块有内容** —— `extract_block()` 截出的 DOM 长度必须过阈值
+3. **关键块表格非空** —— `degen` / `cmp` / `school` / `cases` 里必须真有 `<table`，且正文含指定关键词
+4. **可见文本零污染** —— 扫描块内纯文本，不许出现 `undefined` / `NaN` / `Infinity` / `[object`
+
+> 第 4 道闸是 2026-12-03 补的。当时 `LC.cap_left` 写错成 `R.cap_left` 的那一版，
+> **前三道闸全绿**：页面不报错、区块有内容、表格也在，正文却印着
+> 「左转断面只有 undefined veh/h」。前三道闸查的是"渲染是否发生"，
+> 第四道闸查的是"渲染出来的东西能不能给人看"。这两件事必须分开验。
 
 ## 坐标系
 
@@ -334,12 +363,8 @@ python model/_browser_check.py  # 真浏览器校验（可选，需要 Edge/Chro
 但 shim 里 `el.children` 是真数组（有 `forEach`），浏览器里是 `HTMLCollection`（没有）——
 于是 `children.forEach()` 这类误用在 shim 里全绿、在浏览器里抛 TypeError 把整段脚本掐断。
 2026-12-03 线上「图表显示不出来」就是这么发生的：冒烟测试全过，读者看到的却是空白。
-`_browser_check.py` 用无头 Edge 真跑一遍，是那道闸。
-
-它查四件事：① 控制台无未捕获异常 ② 每个区块真的有内容 ③ 关键区块的表格不是空的
-④ **可见文本里不出现 `undefined`/`NaN`/`[object`**。
-第 ④ 条是补上去的：曾经 `R.cap_left` 被写成 `LC.cap_left`，页面照常渲染、
-前三条全过，正文里却印着「左转断面只有 undefined veh/h」。
+所以必须有一道闸跑在真浏览器里。两者各查什么、四道闸分别是什么，见上面
+[「校验脚本之间是什么关系」](#校验脚本之间是什么关系)。
 
 ## 每天追加一条观测
 
