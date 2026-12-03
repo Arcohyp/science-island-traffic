@@ -18,8 +18,8 @@ import lane_change as lc
 from traffic_model import (N_LINK, N_SIDE, N_VIS, PARK, S_GATE, S_MERGE,
                            S_SPLIT, S_TAIL, Params, amplifier, at,
                            best_f_left, cars_per_hour_over, fit_lambda_peak,
-                           hm, ridge, ridge_slope, side_stock, simulate,
-                           smooth, sweep_f_left)
+                           hm, left_bound, ridge, ridge_slope, side_stock,
+                           simulate, smooth, sweep_f_left)
 
 ROOT = pathlib.Path(__file__).parent.parent
 BAR = "=" * 88
@@ -98,6 +98,110 @@ def export_layout() -> dict:
         "extent": {"v": [round(vmin, 1), round(vmax, 1)],
                    "u": [round(umin, 1), round(umax, 1)],
                    "w": round(umax - umin, 1), "h": round(vmax - vmin, 1)},
+    }
+
+
+def _uv_frame() -> tuple:
+    """俯视图的旋转基底 (ue, un)，和 export_layout 用的是同一个。
+
+    前端的 rot(e,n) 返回 [u, v]：
+        u = -e·un + n·ue    横向（东为正），映射到画布纵轴
+        v =  e·ue + n·un    沿路（上游为正），只用于算 s，不参与定位
+    这里必须和前端逐位一致，否则导出的坐标画到图上会偏。
+    """
+    e0, n0 = geo.main_lane(S_TAIL)
+    e1, n1 = geo.main_lane(S_MERGE)
+    L = math.hypot(e1 - e0, n1 - n0) or 1.0
+    return -(e1 - e0) / L, -(n1 - n0) / L
+
+
+def _project_s(lat: float, lon: float, step: float = 2.0) -> tuple[float, float]:
+    """把一点投影到主道中心线上，返回 (里程 s, 横向偏离 m)。"""
+    e, n = geo.to_enu(lat, lon)
+    best = (1e18, 0.0)
+    ss = [S_TAIL + (S_MERGE - S_TAIL) * i / int((S_MERGE - S_TAIL) / step)
+          for i in range(int((S_MERGE - S_TAIL) / step) + 1)]
+    for s0, s1 in zip(ss, ss[1:]):
+        e0, n0 = geo.main_lane(s0)
+        e1, n1 = geo.main_lane(s1)
+        ax, ay = e1 - e0, n1 - n0
+        L2 = ax * ax + ay * ay or 1.0
+        t = max(0.0, min(1.0, ((e - e0) * ax + (n - n0) * ay) / L2))
+        px, py = e0 + t * ax, n0 + t * ay
+        d = math.hypot(e - px, n - py)
+        if d < best[0]:
+            best = (d, s0 + t * (s1 - s0))
+    return best[1], best[0]
+
+
+def left_approach_export(p: Params) -> dict:
+    """左转进口道 —— 俯视图里唯一一股来自西侧的车流。
+
+    为什么之前图上没有它
+    --------------------
+    不是漏了，是被画布裁掉了。用户 12-02 标注的点 2「左转点」在主道中心
+    **西侧 22m**，而两张俯视图的横向范围只有 u ∈ [-4.5, 27.5]（主道西侧
+    4.5m 之外就不画了）。所以它一直在画布外，从来没被渲染过。
+
+    能画的只有 24m
+    --------------
+    点 2 到红绿灯这一段两端都有实测坐标，长度 24.0m，可以按真比例画。
+    **再往西南延伸多远、几条道、排多长，一个都没测** —— 所以这里只导出
+    这两个端点，前端实线画到此为止，断口留给读者看，不编几何。
+
+    它为什么不在 404m 那条队里
+    --------------------------
+    左转车排在石牛路上（用户原话「这里的车左转上岛，几乎没有右转的车，
+    单车道」），过灯后才并进 166m 走廊。所以它不进「灯南一列」那条队，
+    但它**要占 166m 走廊的空间**，也**要占左转相位的能力** —— 这两笔都算进
+    容量链了，只是从来没画在图上。
+    """
+    pj = ROOT / "data" / "points.json"
+    if not pj.exists():
+        return {}
+    pts = json.loads(pj.read_text(encoding="utf-8"))["points"]
+    p2 = next((p for p in pts if p.get("i") == 2), None)
+    if not p2:
+        return {}
+
+    ue, un = _uv_frame()
+    to_uv = lambda e, n: (-e * un + n * ue, e * ue + n * un)
+
+    lat, lon = p2["gcj"]
+    e_a, n_a = geo.to_enu(lat, lon)
+    u_a, v_a = to_uv(e_a, n_a)
+    s_a, off_a = _project_s(lat, lon)
+
+    # 汇入点取红绿灯处的**主道中心**，不另标一个点 —— 那里就是两股流交会的地方
+    e_m, n_m = geo.main_lane(0.0)
+    u_m, v_m = to_uv(e_m, n_m)
+
+    span = math.hypot(e_a - e_m, n_a - n_m)
+    bearing = (math.degrees(math.atan2(e_m - e_a, n_m - n_a)) + 360) % 360
+
+    # ---- 这股流到底占多少（画在图上必须同时给数，否则箭头只是个装饰）----
+    lam_left = p.lam_left(T_REF)
+    cap_left = p.cap_left
+    red = p.cycle - p.green_left
+    # 红灯期攒下的左转车：这就是石牛路上那条队的最小值，任何路口都有，不是拥堵
+    hold_n = lam_left * red / 3600
+    return {
+        "known": {"s": round(s_a, 1), "u": round(u_a, 1), "off_m": round(off_a, 1)},
+        "mouth": {"s": 0.0, "u": round(u_m, 1)},
+        "span_m": round(span, 1),
+        # 从汇入点看向进口的方位角，前端用它画「往这个方向还有，但没测」
+        "bearing_deg": round((bearing + 180) % 360, 1),
+        # 流量与份额：左转不是一个可以忽略的旁支，它拿走了合流口近五分之一
+        "f_left": p.f_left,
+        "lam_left": round(lam_left),
+        "cap": round(cap_left),
+        "util": round(lam_left / cap_left, 3),
+        "share_merge": round(lam_left / p.mu_merge, 3),
+        "hold_n": round(hold_n, 1),
+        "hold_m": round(hold_n * PARK),
+        "red_s": round(red),
+        "src": "data/points.json 点2「左转点」",
+        "note": p2.get("note", ""),
     }
 
 
@@ -184,6 +288,8 @@ def degeneracy_export(base: Params | None = None) -> dict:
     t_show = [t]
     amp = amplifier(t_show, base, lams=[1600, 1700, 1800, 1900, 2000, 2100])
     amp[0]["ref"] = True                       # 前端以这一行为 0% 参照
+    # 左转相位能力把脊线截断 —— 目前唯一一条真能压缩脊线的独立约束
+    lcut = left_bound(pts, base)
     if pts:
         p_lo = Params(**{**base.__dict__, "f_left": pts[0]["f_left"],
                          "lam_peak": pts[0]["lam_peak"]})
@@ -198,6 +304,8 @@ def degeneracy_export(base: Params | None = None) -> dict:
         "src": src,
         "pts": pts, "slope": round(slope) if pts else None,
         "amp": amp,
+        "lcut": lcut,
+        "cap_left": round(base.cap_left),
         # 今天实测到的侧道车数。模型给不出这个数（n 与 λ 无关，见
         # traffic_model.side_stock 的注释），所以这里把「实测 vs 模型」
         # 并排放出来，让看板自己承认这一点，而不是假装能解释。
@@ -209,6 +317,74 @@ def degeneracy_export(base: Params | None = None) -> dict:
 def hm_to_float(s: str) -> float:
     h, m = s.strip().split(":")
     return int(h) + int(m) / 60
+
+
+def school_export(p: Params, t: float | None = None) -> dict:
+    """岛上学制作息 —— 一个模型里没有、但确实在动的外生变量。
+
+    为什么它不是「又一个可以调的旋钮」
+    ----------------------------------
+    用户说「岛上的学校上学放假确实会极大影响车流量」。这个判断是对的，
+    而且模型现在会把它放大成另一件事：
+
+        λ 只比 μ 高 1.0~1.1 倍 → 队列 ≈ (λ−μ)×时长
+        → 需求动 1%，队列动 9%
+
+    实测这段：λ=1812、μ=1650，d(q)/dλ ≈ 1.84 m per veh/h。
+    也就是说 **需求少 18 veh/h（1%），7:43 的队尾就短 33 米**。
+
+    这带来一个方法论上的后果，也是这里要讲清的重点：
+    学校放假那天队列短了 150m，**不能读成「需求降了 8%」** ——
+    它也可能只是 f_left 从 18% 升到 22%（分流变多），或者你到早了 3 分钟。
+    所以学校作息必须作为**独立的观测变量**记下来（今天上学/放假/周末），
+    而不是让它混进 λ 的反解里，冒充「需求真的变了」。
+
+    为什么不直接建模
+    ----------------
+    因为一个学校有多少人开车、几点到，我一个数都没有。
+    这样硬编一个「放假系数 0.8」出来，得到的只会是我编的系数在自我印证。
+    所以这里只导出**敏感度**（模型确实算得出来的部分），
+    把「哪天上学、哪天放假」留给观测表去记。
+
+    t 参数是钟点（小时）；默认取最近一条观测的时刻。
+    必须用**同一个时刻**做对比 —— 标定点是 7:46 的 404m，而最近观测是
+    7:43 的 254.8m，两个数混着看会把「时间效应」误读成「需求变化」。
+    """
+    if t is None:
+        dj = ROOT / "data" / "daily.json"
+        last = json.loads(dj.read_text(encoding="utf-8"))["obs"][-1] if dj.exists() else None
+        t = hm_to_float(last["time"]) if last else T_REF
+    mu = p.mu_merge
+    lam0 = p.lam_peak
+    # 数值求导：在标定 λ 附近取 ±5% 的割线斜率
+    def q_at(lam: float) -> float:
+        pp = Params(**{**p.__dict__, "lam_peak": float(lam)})
+        return at(smooth(simulate(pp)), t)[1]
+
+    q0 = q_at(lam0)
+    dq = (q_at(lam0 * 1.05) - q_at(lam0 * 0.95)) / (lam0 * 0.10)   # m per veh/h
+    # 拐点：λ 刚好等于 μ 的地方。低于它，排队只是因为红灯，不再增长。
+    floor_q = q_at(mu)
+
+    curve = []
+    for pct in (-20, -15, -10, -5, -2, 0, 2, 5, 10):
+        lam = lam0 * (1 + pct / 100)
+        q = q_at(lam)
+        # 反解：这一档需求下，队尾会排到哪里（相对红绿灯）
+        curve.append({"pct": pct, "lam": round(lam), "q": round(q),
+                      "dq": round(q - q0)})
+
+    return {
+        "t": round(t, 3),
+        "lam0": round(lam0), "mu": round(mu), "q0": round(q0),
+        # 每 1% 需求变化，队尾动多少米 —— 这就是放大器的手感
+        "sens_m_per_pct": round(dq * lam0 / 100, 1),
+        "sens_m_per_veh": round(dq, 2),
+        "over_pct": round((lam0 / mu - 1) * 100, 1),
+        "floor_q": round(floor_q),
+        "curve": curve,
+        "note": "学校上学/放假属于需求侧外生波动，模型不预测，只给敏感度",
+    }
 
 
 def main(export: bool = True):
@@ -476,6 +652,13 @@ def main(export: bool = True):
                 "side": export_track(S_SPLIT, S_MERGE, side=True, step=4.0),
             },
             "layout": export_layout(),
+            # 左转进口道：仅 24m 有实测坐标（12-02 点2 ↔ 红绿灯），再往西没测。
+            # 它一直是"看不见的那股流"—— 不在 404m 那条队里，却占合流口 19%、
+            # 吃左转相位 46%，还是唯一能截断简并脊线的约束。
+            "left_in": left_approach_export(p),
+            # 学校作息：岛上有学校这件事模型不预测，但它决定了「哪天该跟哪天比」。
+            # 导出敏感度而不是编一个放假系数。
+            "school": school_export(p),
             # 同一套几何的 GCJ-02 版本，供地图 SDK 使用（可选增强，无 key 时前端整块隐藏）
             "geo": map_export(p),
             "lane_change": lane_change_export(),

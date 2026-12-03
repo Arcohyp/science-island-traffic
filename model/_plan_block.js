@@ -90,7 +90,7 @@
   window.PLAN_BOUNDS = [];
 
   function panel(cfg){
-    const { id, W, padL, padR, sFrom, sTo, uFrom, uTo, y0, stub, cursor, ruler } = cfg;
+    const { id, W, padL, padR, sFrom, sTo, uFrom, uTo, y0, stub, cursor, ruler, liLbl } = cfg;
     const BOUNDS = { id, minX: 1e9, maxX: -1e9, minY: 1e9, maxY: -1e9 };
     window.PLAN_BOUNDS.push(BOUNDS);
     const SC = (W - padL - padR) / (sTo - sFrom + stub);   // px per metre，横纵同一个值
@@ -139,9 +139,9 @@
     s += `<defs>
       <linearGradient id="qg-${id}" gradientUnits="userSpaceOnUse"
         x1="${fy(xOf(g.tail))}" y1="0" x2="${fy(xOf(0))}" y2="0">
-        <stop offset="0" stop-color="#e2574c" stop-opacity="0"/>
-        <stop offset=".5" stop-color="#e2574c" stop-opacity=".10"/>
-        <stop offset="1" stop-color="#e2574c" stop-opacity=".28"/>
+        <stop offset="0" stop-color="#d33b2f" stop-opacity="0"/>
+        <stop offset=".5" stop-color="#d33b2f" stop-opacity=".10"/>
+        <stop offset="1" stop-color="#d33b2f" stop-opacity=".28"/>
       </linearGradient>
       <clipPath id="qc-${id}"><rect id="qcR-${id}" x="0" y="0" width="${W}" height="${H.toFixed(0)}"/></clipPath>
       <clipPath id="rt-${id}"><rect x="0" y="0" width="${W}" height="${H.toFixed(0)}"/></clipPath>
@@ -154,36 +154,158 @@
 
     /* --- 路基：比路面宽一圈，压出硬边 --- */
     s += `<path d="${poly(along(projM, S_BEG, S_TP, 0))}" fill="none"
-           stroke="#0a0d12" stroke-width="${(lw*2 + 8).toFixed(1)}" stroke-linejoin="round"/>`;
+           stroke="#ffffff" stroke-width="${(lw*2 + 8).toFixed(1)}" stroke-linejoin="round"/>`;
     s += `<path d="${poly(along(projS, Math.max(sFrom, g.split), S_END, 0))}" fill="none"
-           stroke="#0a0d12" stroke-width="${(lw + 7).toFixed(1)}" stroke-linejoin="round"/>`;
+           stroke="#ffffff" stroke-width="${(lw + 7).toFixed(1)}" stroke-linejoin="round"/>`;
 
     /* --- 沥青 --- */
     s += `<path d="${poly(along(projM, S_BEG, S_TP, 0))}" fill="none"
-           stroke="#20262f" stroke-width="${(lw*2).toFixed(1)}" stroke-linejoin="round"/>`;
+           stroke="#e4e9ef" stroke-width="${(lw*2).toFixed(1)}" stroke-linejoin="round"/>`;
     const tp = [projM(S_TP, -LANE_M), projM(S_TP, LANE_M), projM(S_END, 0), projM(S_END, -LANE_M)];
-    s += `<path d="${poly(tp)} Z" fill="#20262f"/>`;
+    s += `<path d="${poly(tp)} Z" fill="#e4e9ef"/>`;
     s += `<path d="${poly(along(projS, Math.max(sFrom, g.split), S_END, 0))}" fill="none"
-           stroke="#20262f" stroke-width="${lw.toFixed(1)}" stroke-linejoin="round"/>`;
+           stroke="#e4e9ef" stroke-width="${lw.toFixed(1)}" stroke-linejoin="round"/>`;
     if (stub > 0){
       const p0 = projM(S_END, -LANE_M / 2), x1 = xOf(S_END + stub);
       s += `<path d="M${fy(p0[0])},${fy(p0[1])} L${fy(x1)},${fy(p0[1])}"
-             stroke="#20262f" stroke-width="${(lw*0.9).toFixed(1)}" stroke-opacity=".8"/>`;
+             stroke="#e4e9ef" stroke-width="${(lw*0.9).toFixed(1)}" stroke-opacity=".8"/>`;
     }
 
     /* --- 标线：两侧实线 + 中间虚线 --- */
     [-LANE_M, LANE_M].forEach(off => {
       const end = off > 0 ? S_TP : S_END;
       s += `<path d="${poly(along(projM, S_BEG, end, off))}" fill="none"
-             stroke="#404b5a" stroke-width="1" stroke-opacity=".95"/>`;
+             stroke="#aab6c4" stroke-width="1" stroke-opacity=".95"/>`;
     });
     s += `<path d="${poly(along(projM, S_BEG, S_TP - 3, 0))}" fill="none"
-           stroke="#5f6e80" stroke-width="1" stroke-dasharray="9 9" stroke-opacity=".75"/>`;
+           stroke="#b6c1cd" stroke-width="1" stroke-dasharray="9 9" stroke-opacity=".75"/>`;
     const e1 = projM(S_TP, LANE_M), e2 = projM(S_END, 0);
     s += `<path d="M${fy(e1[0])},${fy(e1[1])} L${fy(e2[0])},${fy(e2[1])}"
-           stroke="#404b5a" stroke-width="1" stroke-opacity=".95"/>`;
+           stroke="#aab6c4" stroke-width="1" stroke-opacity=".95"/>`;
 
-    /* --- 排队热区 + 车辆（一起被同一个 clip 裁，随队尾伸缩） --- */
+    /* --- 左转进口（石牛路 → 北上）：整张图上唯一一股来自西侧的车流 ---
+
+       为什么它必须画出来
+       ------------------
+       左转车排在石牛路上，不进灯南那 404m 的队伍 —— 所以模型里它一直
+       「看不见」。但过了灯它就并进 166m 走廊：占合流口约 20%、吃掉左转
+       相位近一半、还决定简并脊线能走多远（撞 cap_left 就被截断）。
+       一句话：它不是旁支，是三条约束里唯一还在起作用的那条。
+
+       为什么只有 24m
+       --------------
+       全世界只有两个坐标是实测的：12-02 点2「左转点」和红绿灯。
+       两点相距 24.0m，可以按真比例画。再往西多远、几条道、排多长，
+       一个数都没有 —— 所以实线到此为止，断口用虚线加折断符号标出来。
+       那个断口不是画不出来，是不编。
+
+       为什么停在主道边线外
+       --------------------
+       左转车是「过灯北上」，不是「斜插进主道」。所以这段沥青画到主道
+       西边线为止，再往前是路口本身，不属于这条进口道。停在边线外 1m，
+       箭头跨过这道缝 —— 缝隙就是路口。 */
+    const LFT = D.left_in;
+    if (LFT && LFT.known && LFT.mouth){
+      const Ax = LFT.known.s, Ay = LFT.known.u;      // 实测端点（12-02 点2）
+      const Bx = LFT.mouth.s, By = LFT.mouth.u;      // 汇入点 = 红绿灯处主道中心
+      const U_STOP = By - LANE_M / 2 - 1.0;          // 停在主道西边线外 1m
+      // 沿 u 参数化：u 从 Ay 走到 U_STOP，s 同比插值（两点之间是直线）
+      const uAt = u => [Ax + (u - Ay) / ((By - Ay) || 1) * (Bx - Ax), u];
+      const P = su => {
+        const q = [xOf(su[0]), yOf(su[1])];
+        if (q[0] < BOUNDS.minX) BOUNDS.minX = q[0];
+        if (q[0] > BOUNDS.maxX) BOUNDS.maxX = q[0];
+        if (q[1] < BOUNDS.minY) BOUNDS.minY = q[1];
+        if (q[1] > BOUNDS.maxY) BOUNDS.maxY = q[1];
+        return q;
+      };
+      const pA = P([Ax, Ay]), pB = P(uAt(U_STOP)), pM = P([Bx, By]);
+      const dx = pM[0] - pA[0], dy = pM[1] - pA[1];
+      const dlen = Math.hypot(dx, dy) || 1;
+      const ux = dx / dlen, uy = dy / dlen;          // 进口 → 汇入
+      const nx = -uy, ny = ux;                        // 法向
+      const half = lw / 2;
+      const pxPerM = dlen / (LFT.span_m || 1);
+      const EXT = 4.5 * pxPerM;                       // 未测段：再画 4.5m 就断
+      const pE = [pA[0] - ux * EXT, pA[1] - uy * EXT];
+      if (pE[1] < BOUNDS.minY) BOUNDS.minY = pE[1];
+      const segPx = Math.hypot(pB[0] - pA[0], pB[1] - pA[1]);
+      const angL = Math.atan2(dy, dx) * 180 / Math.PI;
+      const pMid = [(pA[0] + pE[0]) / 2, (pA[1] + pE[1]) / 2];
+
+      // 沥青：实测段实心，未测段两截虚线（越往外越淡）
+      s += `<path d="M${fy(pA[0])},${fy(pA[1])} L${fy(pB[0])},${fy(pB[1])}"
+             stroke="#e4e9ef" stroke-width="${lw.toFixed(1)}" stroke-linecap="butt"/>`;
+      s += `<path d="M${fy(pMid[0])},${fy(pMid[1])} L${fy(pA[0])},${fy(pA[1])}"
+             stroke="#e4e9ef" stroke-width="${lw.toFixed(1)}" stroke-dasharray="6 5"
+             stroke-opacity=".62" stroke-linecap="butt"/>`;
+      s += `<path d="M${fy(pE[0])},${fy(pE[1])} L${fy(pMid[0])},${fy(pMid[1])}"
+             stroke="#e4e9ef" stroke-width="${lw.toFixed(1)}" stroke-dasharray="3 7"
+             stroke-opacity=".32" stroke-linecap="butt"/>`;
+
+      // 标线：两侧实线（只画实测段）+ 中心虚线
+      [half, -half].forEach(o => {
+        const oo = o * 0.92;
+        s += `<path d="M${fy(pA[0]+nx*oo)},${fy(pA[1]+ny*oo)} L${fy(pB[0]+nx*oo)},${fy(pB[1]+ny*oo)}"
+               stroke="#aab6c4" stroke-width="1" stroke-opacity=".95"/>`;
+      });
+      s += `<path d="M${fy(pA[0])},${fy(pA[1])} L${fy(pB[0])},${fy(pB[1])}"
+             stroke="#b6c1cd" stroke-width="1" stroke-dasharray="6 6" stroke-opacity=".5"/>`;
+
+      // 折断符号：三道短斜线，制图上表示「到此为止，后面还有」
+      for (let k = 0; k < 3; k++){
+        const o = (k - 1) * 2.4;
+        s += `<path d="M${fy(pE[0] + ux*o - nx*half*0.95)},${fy(pE[1] + uy*o - ny*half*0.95)}
+               L${fy(pE[0] + ux*o + nx*half*0.95)},${fy(pE[1] + uy*o + ny*half*0.95)}"
+               stroke="#c3ccd6" stroke-width="1.1" stroke-opacity="${(0.85 - k * 0.2).toFixed(2)}"/>`;
+      }
+
+      /* 红灯期攒下的左转车。这段队不在 404m 里，但它一样要等 66s 红灯。
+         实测 24m 只放得下 3 辆，而红灯攒 6 辆 —— 多出来的必然排在未测段上，
+         所以那些画成空心轮廓。这个细节本身就是「你还没量到那儿」的证据。 */
+      const nH = Math.max(0, Math.min(9, Math.round(LFT.hold_n || 0)));
+      const clL = CAR_L * pxPerM, cwL = CAR_W * pxPerM;
+      for (let k = 0; k < nH; k++){
+        const dPx = SP * (k + 0.5) * pxPerM;          // 离汇入点多远（px）
+        let cx, cy, inside;
+        if (dPx <= segPx){
+          cx = pB[0] - ux * dPx; cy = pB[1] - uy * dPx; inside = true;
+        } else {
+          const e2 = dPx - segPx;
+          if (e2 > EXT * 0.9) continue;
+          cx = pA[0] - ux * e2; cy = pA[1] - uy * e2; inside = false;
+        }
+        s += `<rect x="${(-clL/2).toFixed(1)}" y="${(-cwL/2).toFixed(1)}"
+               width="${clL.toFixed(1)}" height="${cwL.toFixed(1)}" rx="${(cwL*0.28).toFixed(1)}"
+               fill="${inside ? '#b4552a' : '#ffffff'}"
+               stroke="${inside ? '#ffffff' : '#c08a6e'}" stroke-width=".55"
+               ${inside ? '' : 'stroke-dasharray="2 1.6"'}
+               transform="translate(${fy(cx)},${fy(cy)}) rotate(${angL.toFixed(1)})"/>`;
+      }
+
+      // 汇入箭头：跨过路口那道缝，指着主道，就是「北上」这个动作
+      const ah = Math.max(4.2, lw * 0.45);
+      const tip = [pB[0] + ux * (1.0 * pxPerM), pB[1] + uy * (1.0 * pxPerM)];
+      const base = [tip[0] - ux * ah * 1.9, tip[1] - uy * ah * 1.9];
+      s += `<path d="M${fy(tip[0])},${fy(tip[1])}
+             L${fy(base[0] + nx*ah)},${fy(base[1] + ny*ah)}
+             L${fy(base[0] - nx*ah)},${fy(base[1] - ny*ah)} Z"
+             fill="#b4552a" opacity=".9"/>`;
+
+      // 标注：贴在进口右侧（那里是空的），不压主道也不压队尾游标。
+      // 概览图只有 1 行 —— 那张图上这段路总共才 36px 长，堆三行会糊成一团。
+      const lx = pA[0] + 7;
+      const rows = [
+        ['石牛路 · 左转上岛', '#b4552a', 12, 600],
+        [`${LFT.lam_left} veh/h · 占合流 ${(LFT.share_merge*100).toFixed(0)}%`, '#6b7987', 10.5, 400],
+        [`左转相位用到 ${(LFT.util*100).toFixed(0)}% · 实测仅 ${LFT.span_m}m`, '#98a4b2', 10, 400],
+      ].slice(0, liLbl);
+      rows.forEach((r, k) => {
+        s += `<text x="${fy(lx)}" y="${fy(pA[1] + k * 13.5)}"
+               fill="${r[1]}" font-size="${r[2]}" font-weight="${r[3]}">${r[0]}</text>`;
+      });
+    }
+
     s += `<g clip-path="url(#qc-${id})">`;
     s += `<path d="${poly(along(projM, S_BEG, 0, 0))}" fill="none"
            stroke="url(#qg-${id})" stroke-width="${(lw*2 + 6).toFixed(1)}" stroke-linecap="butt"/>`;
@@ -196,7 +318,7 @@
       const x = xOf(sc), y = yOf(u1);
       s += `<rect x="${(-cl/2).toFixed(1)}" y="${(-cw/2).toFixed(1)}"
              width="${cl.toFixed(1)}" height="${cw.toFixed(1)}" rx="${(cw*0.3).toFixed(1)}"
-             fill="#c1493f" stroke="#0a0d12" stroke-width=".55"
+             fill="#c0392b" stroke="#ffffff" stroke-width=".55"
              transform="translate(${fy(x)},${fy(y)}) rotate(${ang.toFixed(1)})"/>`;
     });
     s += `</g>`;
@@ -210,7 +332,7 @@
       // 前 nLink 辆不透明，其余藏起来 —— 靠 opacity 切换比重建 DOM 便宜
       s += `<rect data-i="${i}" x="${(-cl/2).toFixed(1)}" y="${(-cw/2).toFixed(1)}"
              width="${cl.toFixed(1)}" height="${cw.toFixed(1)}" rx="${(cw*0.3).toFixed(1)}"
-             fill="#6d4b48" stroke="#0a0d12" stroke-width=".55"
+             fill="#96706b" stroke="#ffffff" stroke-width=".55"
              transform="translate(${fy(x)},${fy(y)}) rotate(${ang.toFixed(1)})"/>`;
     });
     s += `</g>`;
@@ -221,25 +343,25 @@
       const a = projM(ab[0], 0), b = projM(ab[1], 0);
       if (!a || !b) return;
       s += `<path d="M${fy((a[0]+b[0])/2 - 3)},${fy(a[1] - 3.2)} l4.5,0 l0,6.4 l-4.5,0 z"
-             fill="#5f6e80" opacity=".55"/>`;
+             fill="#b6c1cd" opacity=".55"/>`;
       s += `<path d="M${fy((a[0]+b[0])/2 + 1)},${fy(a[1] - 4.6)} l5.5,4.6 l-5.5,4.6 z"
-             fill="#5f6e80" opacity=".55"/>`;
+             fill="#b6c1cd" opacity=".55"/>`;
     });
 
     /* --- 红绿灯：右侧路肩上的一个信号头 --- */
     const lg = projM(0, LANE_M + 2.6);
     if (lg){
       const r0 = cursor ? 4.6 : 7.5;
-      s += `<circle cx="${fy(lg[0])}" cy="${fy(lg[1])}" r="${r0}" fill="#e2574c" opacity=".20" filter="url(#gl-${id})"/>`;
+      s += `<circle cx="${fy(lg[0])}" cy="${fy(lg[1])}" r="${r0}" fill="#d33b2f" opacity=".20" filter="url(#gl-${id})"/>`;
       s += `<circle cx="${fy(lg[0])}" cy="${fy(lg[1])}" r="${cursor ? 2.4 : 3.6}"
-             fill="#ff7164" stroke="#0a0d12" stroke-width="1.2"/>`;
+             fill="#e8503f" stroke="#ffffff" stroke-width="1.2"/>`;
     }
 
     /* --- 闸门：不落杆，只画一道虚线 --- */
     const ga = projM(g.gate, -LANE_M - 1.2), gb = projM(g.gate, LANE_M + 1.2);
     if (ga && gb){
       s += `<line x1="${fy(ga[0])}" y1="${fy(ga[1])}" x2="${fy(gb[0])}" y2="${fy(gb[1])}"
-             stroke="#d9a13b" stroke-width="1.2" stroke-dasharray="3 3" opacity=".7"/>`;
+             stroke="#9a6a12" stroke-width="1.2" stroke-dasharray="3 3" opacity=".7"/>`;
     }
 
     /* --- 断面节点：标签统一放在路带下方，两行交错避让 --- */
@@ -250,20 +372,20 @@
       s += `<line x1="${fy(p[0])}" y1="${fy(p[1])}" x2="${fy(p[0])}" y2="${fy(ly - 12)}"
              stroke="${n.c}" stroke-width="1" stroke-opacity=".32"/>`;
       s += `<circle cx="${fy(p[0])}" cy="${fy(p[1])}" r="${cursor ? 3.4 : 4.6}"
-             fill="${n.c}" stroke="#0a0d12" stroke-width="1.4"/>`;
+             fill="${n.c}" stroke="#ffffff" stroke-width="1.4"/>`;
       s += `<text x="${fy(p[0])}" y="${ly}" font-size="12" text-anchor="${n.anc}">
              <tspan fill="${n.c}" font-weight="600">${n.t}</tspan><tspan
-               fill="#6b7a8c" font-size="10.5" dx="6">${n.tag}</tspan></text>`;
+               fill="#6b7987" font-size="10.5" dx="6">${n.tag}</tspan></text>`;
     });
 
     /* --- 段长标尺 --- */
     if (ruler){
       const yR = yRuler;
       const SEG = [
-        [g.tail, 0, '404 m · 排队段', '#e2574c'],
-        [0, g.split, '80 m', '#8b9aad'],
-        [g.split, g.gate, '43 m', '#8b9aad'],
-        [g.gate, g.merge, '43 m', '#8b9aad'],
+        [g.tail, 0, '404 m · 排队段', '#d33b2f'],
+        [0, g.split, '80 m', '#8895a4'],
+        [g.split, g.gate, '43 m', '#8895a4'],
+        [g.gate, g.merge, '43 m', '#8895a4'],
       ];
       SEG.forEach(sg => {
         const x1 = xOf(sg[0]), x2 = xOf(sg[1]);
@@ -280,8 +402,8 @@
 
     /* --- 南北标注：挪到底部一行，顶部整条留给队尾游标的动态标签 --- */
     const ny = yNS;
-    s += `<text x="${padL}" y="${ny}" fill="#63707f" font-size="11">岛外 · 南</text>`;
-    s += `<text x="${W - padR}" y="${ny}" fill="#3fb950" font-size="11" text-anchor="end">岛内 · 北 →</text>`;
+    s += `<text x="${padL}" y="${ny}" fill="#6b7785" font-size="11">岛外 · 南</text>`;
+    s += `<text x="${W - padR}" y="${ny}" fill="#188038" font-size="11" text-anchor="end">岛内 · 北 →</text>`;
 
     /* --- 比例尺 --- */
     let barM = 10;
@@ -289,12 +411,12 @@
       if (Math.abs(c*SC - 110) < Math.abs(barM*SC - 110)) barM = c;
     });
     const barPx = barM * SC, bx = padL, by = yBar;
-    s += `<line x1="${bx}" y1="${by}" x2="${fy(bx+barPx)}" y2="${by}" stroke="#4a5a70" stroke-width="1.5"/>`;
+    s += `<line x1="${bx}" y1="${by}" x2="${fy(bx+barPx)}" y2="${by}" stroke="#98a4b2" stroke-width="1.5"/>`;
     [0, barPx].forEach(dx => {
-      s += `<line x1="${fy(bx+dx)}" y1="${by-4}" x2="${fy(bx+dx)}" y2="${by+4}" stroke="#4a5a70" stroke-width="1.5"/>`;
+      s += `<line x1="${fy(bx+dx)}" y1="${by-4}" x2="${fy(bx+dx)}" y2="${by+4}" stroke="#98a4b2" stroke-width="1.5"/>`;
     });
-    s += `<text x="${fy(bx+barPx+8)}" y="${by+4}" fill="#63707f" font-size="10">${barM} m</text>`;
-    s += `<text x="${bx}" y="${by-11}" fill="#4a5a70" font-size="9.5">等比 ${SC.toFixed(2)} px/m</text>`;
+    s += `<text x="${fy(bx+barPx+8)}" y="${by+4}" fill="#6b7785" font-size="10">${barM} m</text>`;
+    s += `<text x="${bx}" y="${by-11}" fill="#98a4b2" font-size="9.5">等比 ${SC.toFixed(2)} px/m</text>`;
 
     s += `</g></svg>`;
 
@@ -314,12 +436,12 @@
         for (const k in at) el.setAttribute(k, at[k]);
         gCur.appendChild(el); return el;
       };
-      const line = mk('line', { y1: y0 - 8, y2: bandBot + 8, stroke:'#ffd479',
+      const line = mk('line', { y1: y0 - 8, y2: bandBot + 8, stroke:'#9a6a12',
         'stroke-width':1.5, 'stroke-dasharray':'4 4', opacity:.8 });
-      const dot = mk('circle', { cy: (y0 + bandBot) / 2, r:4.6, fill:'#ffd479',
-        stroke:'#0a0d12', 'stroke-width':1.8 });
-      const t1 = mk('text', { y: y0 - 30, fill:'#ffd479', 'font-size':11.5, 'font-weight':600 });
-      const t2 = mk('text', { y: y0 - 16, fill:'#b08f4a', 'font-size':10.5 });
+      const dot = mk('circle', { cy: (y0 + bandBot) / 2, r:4.6, fill:'#9a6a12',
+        stroke:'#ffffff', 'stroke-width':1.8 });
+      const t1 = mk('text', { y: y0 - 30, fill:'#9a6a12', 'font-size':11.5, 'font-weight':600 });
+      const t2 = mk('text', { y: y0 - 16, fill:'#8f620f', 'font-size':10.5 });
       grp.appendChild(gCur);
       ref.cur = { line, dot, t1, t2 };
     }
@@ -332,13 +454,15 @@
     id: 'plan', label: '瓶颈链路平面俯视图（全程真比例）',
     W: 1000, padL: 46, padR: 46,
     sFrom: g.tail, sTo: g.merge, stub: 34,
-    uFrom: -4.5, uTo: 27.5, y0: 66, cursor: true, ruler: true,
+    // uFrom 从 −4.5 放到 −26.5：左转进口在 u=−23.8，原来整整 19m 被裁在画布外。
+    // 这就是「图上没有左转车流」的真正原因 —— 不是漏画，是画布不够宽。
+    uFrom: -26.5, uTo: 27.5, y0: 66, cursor: true, ruler: true, liLbl: 1,
     nodes: [
-      { s:g.tail,  t:'排队末端', tag:`${D.geometry.n_vis} 车`, c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',   tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
-      { s:g.split, t:'分流点',   tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
-      { s:g.gate,  t:'闸门',     tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',   tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
+      { s:g.tail,  t:'排队末端', tag:`${D.geometry.n_vis} 车`, c:'#d33b2f', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',   tag:`${D.meta.cap_nb}`, c:'#188038', row:0, anc:'middle' },
+      { s:g.split, t:'分流点',   tag:'+80',    c:'#6b7987', row:1, anc:'middle' },
+      { s:g.gate,  t:'闸门',     tag:'+123',   c:'#8f620f', row:0, anc:'middle' },
+      { s:g.merge, t:'2 并 1',   tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#d33b2f', row:1, anc:'end'    },
     ],
   });
 
@@ -347,13 +471,13 @@
     id: 'planZ', label: '瓶颈段放大：红绿灯到合流点',
     W: 1000, padL: 62, padR: 62,
     sFrom: -26, sTo: g.merge, stub: 30,
-    uFrom: -5.5, uTo: 28, y0: 58, cursor: false, ruler: false,
+    uFrom: -26.5, uTo: 28, y0: 58, cursor: false, ruler: false, liLbl: 3,
     nodes: [
-      { s:-24,     t:'排队队尾方向', tag:'← 404m', c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',       tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
-      { s:g.split, t:'分流点',       tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
-      { s:g.gate,  t:'闸门不落杆',   tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',       tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
+      { s:-24,     t:'排队队尾方向', tag:'← 404m', c:'#d33b2f', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',       tag:`${D.meta.cap_nb}`, c:'#188038', row:0, anc:'middle' },
+      { s:g.split, t:'分流点',       tag:'+80',    c:'#6b7987', row:1, anc:'middle' },
+      { s:g.gate,  t:'闸门不落杆',   tag:'+123',   c:'#8f620f', row:0, anc:'middle' },
+      { s:g.merge, t:'2 并 1',       tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#d33b2f', row:1, anc:'end'    },
     ],
   });
 
@@ -362,7 +486,14 @@
     `<b>灯南 404m 只有一列</b>（${N_S} 辆，靠西那条道），另一条道留空 —— ` +
     `这是你实测到的样子，也正是「为什么有人想挤侧道」的原因。<br>` +
     `灯北 166m 才是双车道：主道 + 侧道一起排到 +166，共 ${D.geometry.n_vis} 辆。` +
-    `侧车道在 +80 分叉、向东凸出最多 15m 再收回，就是你圈的「这是个弯路」。`;
+    `侧车道在 +80 分叉、向东凸出最多 15m 再收回，就是你圈的「这是个弯路」。` +
+    (D.left_in && D.left_in.known
+      ? `<br><span style="color:#b4552a"><b>左下方那股橙色的流是石牛路左转上岛的。</b></span>` +
+        `它不在上面那 404m 的队伍里（那条队只装直行车），但过了灯并进同一条 166m 走廊 —— ` +
+        `${D.left_in.lam_left} veh/h，占合流口 <b>${(D.left_in.share_merge*100).toFixed(0)}%</b>，` +
+        `左转相位只给它 ${D.left_in.cap} 的能力、现在用到 <b>${(D.left_in.util*100).toFixed(0)}%</b>。` +
+        `它只画了 <b>${D.left_in.span_m}m</b>：那是唯一两个有实测坐标的端点，再往西没量过 —— 虚线断口就是「不知道」的意思。`
+      : '');
 
   /* --- 队尾游标：由「一天怎么堆起来」那一节的悬停驱动 --- */
   window.PLANTAIL = function(q){
@@ -403,7 +534,12 @@
     const nn = Math.max(0, Math.min(Math.round(n || 0), CARLINK.length));
     REFS.forEach(r => {
       if (!r.lk || !r.lk.children) return;
-      r.lk.children.forEach(rc => {
+      // r.lk.children 是 HTMLCollection，**没有 forEach**（只有 NodeList 有）。
+      // 这里必须先转数组，否则整个脚本在最后一行抛 TypeError ——
+      // 页面不会白屏，俯视图也画好了，但后面所有章节（曲线、换道、逐日、
+      // 脊线、对比）全停在这行之前，看起来就是「图表显示不出来」。
+      // 冒烟测试用的是数组 shim，所以测不出这个错，必须真浏览器跑。
+      Array.prototype.forEach.call(r.lk.children, rc => {
         const i = +(rc.getAttribute ? rc.getAttribute('data-i') : rc.attrs['data-i']);
         if (rc.style) rc.style.opacity = (i < nn) ? 1 : 0;
       });

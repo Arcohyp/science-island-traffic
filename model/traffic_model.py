@@ -427,6 +427,56 @@ def ridge_slope(pts: list[dict]) -> float:
     return (b["lam_peak"] - a["lam_peak"]) / (b["f_left"] - a["f_left"]) / 100.0
 
 
+def left_bound(pts: list[dict], p: Params | None = None,
+               unprot: float = 0.55) -> dict:
+    """用左转相位能力，把简并脊线**截断**成一段有限区间。
+
+    这是整个模型里第二条独立约束 —— 也是目前唯一一条能真正压缩
+    脊线的物理上限。前一条（侧道 20.9 辆）失败了，见 side_stock()。
+
+    为什么它能截断
+    --------------
+    脊线上每个点代表的都是「同一份观测的另一种可能世界」。但每个可能世界
+    都要付一样账：左转车也得过得去。左转断面能力只有
+
+        cap_left = 1 车道 × 1800 veh/h × 40/106 ≈ 679 veh/h
+
+    沿着脊线往上走，λ 和 f_left 同时变大，左转需求 λ×f_left 涨得比 λ 快，
+    总会撞上 679。撞上之后那个点就不是「另一种解释」，而是**物理上做不到**。
+
+    两种相位假设差很多
+    ------------------
+    保护相位（左转专用箭头，不礼让对向直行）：679 可用。
+    无保护相位（圆饼灯，要让对向直行）：实际通行能力只有一半上下，
+    取 unprot 系数 0.55 → 约 370。这时截断点会低得多。
+
+    现场到底哪种，我没确认过 —— 所以两种都算出来，把不确定性摆在明面上，
+    而不是挑一个好看的当结论。
+    """
+    p = Params() if p is None else p
+    cap_prot = p.cap_left
+    cap_unprot = cap_prot * unprot
+
+    def cut(cap: float) -> dict | None:
+        ok = [r for r in pts if r["f_left"] * r["lam_peak"] <= cap]
+        if not ok:
+            return None
+        t = ok[-1]
+        return {
+            "cap": round(cap),
+            "f_left": t["f_left"],
+            "lam_peak": t["lam_peak"],
+            "left_demand": round(t["f_left"] * t["lam_peak"]),
+            "n_ok": len(ok),
+            "n_all": len(pts),
+            # 被这条约束砍掉的比例，前端用来说「脊线其实只有这么长」
+            "cut_frac": round(1 - len(ok) / len(pts), 3),
+        }
+
+    return {"prot": cut(cap_prot), "unprot": cut(cap_unprot),
+            "unprot_factor": unprot}
+
+
 def amplifier(ts: list[float], base: Params | None = None,
               lams: list[float] | None = None) -> list[dict]:
     """放大器：λ 动一点，队列动多少。

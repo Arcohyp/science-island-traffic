@@ -104,6 +104,31 @@ try {
   });
   if (!mono) { console.log('✗ 队尾非单调'); fail++; }
 
+  // ---- 左转进口：它曾经整段在画布外（u=−23.8 vs 画布 −4.5），
+  // 于是「图上没有左转车流」一直没人发现。这里钉三件事：
+  //   ① data.json 带了 left_in 且数值合理
+  //   ② 两张图里都真的画了它（有 #b4552a 左转色）
+  //   ③ 画布左边界容得下 u=−23.8，不再被裁掉
+  {
+    const LI = D.left_in;
+    if (!LI || !LI.known || !LI.mouth) {
+      console.log('✗ left_in 缺失 —— 左转进口会从图上消失'); fail++;
+    } else {
+      if (!(LI.span_m > 10 && LI.span_m < 60)) { console.log(`✗ left_in.span_m=${LI.span_m} 不合理`); fail++; }
+      if (!(LI.known.u < -15)) { console.log(`✗ left_in.known.u=${LI.known.u}，左转进口应在主道西侧 15m 外`); fail++; }
+      const uFromMain = -26.5;
+      if (!(LI.known.u > uFromMain + 1)) {
+        console.log(`✗ 左转进口 u=${LI.known.u} 超出画布左边界 ${uFromMain} —— 又会被裁掉`); fail++;
+      }
+      ['plan', 'planZ'].forEach(id => {
+        const svg = store[id] ? store[id].innerHTML : '';
+        const n = (svg.match(/b4552a/gi) || []).length;
+        if (n < 3) { console.log(`✗ ${id} 里左转元素只有 ${n} 处（应 ≥3：沥青边/箭头/车）`); fail++; }
+        else console.log(`${id.padEnd(6)} 左转元素 ${n} 处 · 占合流 ${(LI.share_merge*100).toFixed(0)}% · 相位用到 ${(LI.util*100).toFixed(0)}%`);
+      });
+    }
+  }
+
   // 面板宽度：两张图共用一个 W，缩放后裁切宽度必须落在画布内
   panels.forEach(p => {
     const x = +(p.rc.attrs.x || 0), w = +(p.rc.attrs.width || 0);
@@ -111,7 +136,7 @@ try {
   });
 
   // 各面板是否都填上了内容
-  ['chart', 'cases', 'lcChart', 'wait', 'daily', 'cmp', 'degen'].forEach(id => {
+  ['chart', 'cases', 'lcChart', 'wait', 'daily', 'cmp', 'degen', 'school'].forEach(id => {
     const h = store[id] ? store[id].innerHTML : '';
     console.log(`${id.padEnd(8)} ${h.length ? h.length + ' 字符' : '★ 空'}`);
     if (!h.length) fail++;
@@ -187,6 +212,51 @@ try {
     }
     if (gxs.length !== D.series.queue.length || gxs.length !== D.series.lambda.length) {
       console.log('✗ series 三条序列长度不一致'); fail++;
+    }
+  }
+
+  // 学校作息：这一节回答「岛上有学校，放假影响多大」。
+  // 它不是再加一个自由度，而是给一个斜率 —— 所以断言的重点是
+  // 「斜率算出来了没有」「曲线是不是真的在 t 这个时刻算的」。
+  // 若 school_export() 误用 T_REF（7:46 的 404m 标定点）而观测是 7:43 的 254.8m，
+  // 表里 +0% 那行会印出 404m，和上面 daily 那张表自相矛盾 —— 页面照常渲染，
+  // 但「需求动 1% = 33 米」这条结论就挂在了一个错基准上。
+  {
+    const S = D.school || {};
+    const P = S.curve || [];
+    const h = store['school'] ? store['school'].innerHTML : '';
+    const txt = h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+    if (!S.t || !P.length) {
+      console.log('✗ school 缺失 —— 学校作息那节会是空的'); fail++;
+    } else {
+      if (P.length < 5) { console.log(`✗ school 曲线只有 ${P.length} 点`); fail++; }
+      const z = P.find(r => r.pct === 0);
+      if (!z) { console.log('✗ school 曲线没有 pct=0 的基准行'); fail++; }
+      else {
+        // 基准行必须就是 q0（同一时刻的自洽性）
+        if (Math.abs(z.q - S.q0) > 1.5) {
+          console.log(`✗ school 基准行 q=${z.q} 与 q0=${S.q0} 不一致`); fail++;
+        }
+        // 队尾必须随需求单调升：这是 λ>μ 的直接后果，方向反了说明参数被改坏了
+        const mono = P.every((r, i) => i === 0 || r.q >= P[i - 1].q - 0.5);
+        if (!mono) { console.log('✗ school 队尾不随需求单调'); fail++; }
+        // 地板：λ 压到 μ 时队尾应该明显低于基准（信号基线），否则「压不下去」这话是假的
+        if (!(S.floor_q < S.q0 * 0.6)) {
+          console.log(`✗ school floor_q=${S.floor_q} 不比 q0=${S.q0} 低多少，地板结论站不住`); fail++;
+        }
+        // 敏感度必须为正且量级正确（m/veh/h）。实测约 1.8；放到 0.3~8 之间才算合理
+        if (!(S.sens_m_per_veh > 0.3 && S.sens_m_per_veh < 8)) {
+          console.log(`✗ school sens=${S.sens_m_per_veh} m/veh/h 量级不对`); fail++;
+        }
+        // 页面必须真的印出斜率与地板这两个数
+        const pctStr = String(Math.round(S.sens_m_per_pct));
+        if (!txt.includes(pctStr)) { console.log(`✗ school 没印出 ${pctStr} 米/1%`); fail++; }
+        if (!/信号基线/.test(txt)) { console.log('✗ school 缺「信号基线」那段'); fail++; }
+        if (/undefined|NaN/.test(txt)) { console.log('✗ school 输出含 undefined/NaN'); fail++; }
+        console.log(`学校作息：t=${S.t} q0=${S.q0}m · λ ${S.lam0} vs μ ${S.mu}（+${S.over_pct}%）· `
+          + `${S.sens_m_per_pct} m/1% · 地板 ${S.floor_q}m · ${P.length} 点`);
+      }
     }
   }
 
