@@ -266,6 +266,13 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
   </div>
 </div>
 
+<h2>两次观测之间，差在哪</h2>
+<p class="lead">主道「变短」有两种完全不同的原因：<b>侧道多吸走了</b>，或者<b>你到得早</b>。
+两种都表现为队尾后退，但含义相反 —— 前者是行为变化，后者是采样偏差。用车数守恒把它们拆开。</p>
+<div class="card">
+  <div id="cmp"></div>
+</div>
+
 <footer>
   数据：<code>data/points.json</code>（10 个标注点，GCJ-02）· 模型：<code>model/traffic_model.py</code>、
   <code>model/lane_change.py</code><br>
@@ -1301,16 +1308,24 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
   if (!O.length){ el.innerHTML = '<div class="note">还没有观测数据。运行 <code>python model/daily.py --add 07:46 404</code> 追加。</div>'; return; }
 
   const trustCol = { '高':'#3fb950', '中':'#d9a13b', '低':'#e2574c' };
+  const sideTag = { 'full':'满到红绿灯', 'split':'只到分流点' };
   let h = `<table><thead><tr>
-    <th>日期</th><th class="n">时刻</th><th class="n">距离</th>
+    <th>日期</th><th class="n">时刻</th><th class="n">现场量到</th>
+    <th class="n">→ 到红绿灯</th><th class="n">侧道</th>
     <th class="n">反解 λ_peak</th><th class="n">超 μ</th><th class="n">等待</th><th>曲线段</th>
   </tr></thead><tbody>`;
   O.forEach(o=>{
     const c = trustCol[o.trust] || '#9aa7b8';
+    // 参照物不同要显式标出来：闸门在 s=+123，差一个参照物就是 123m
+    const refTag = o.ref === 'gate' ? '（距闸门）' : '';
+    const side = typeof o.side === 'number' ? `${o.side} 辆`
+               : (sideTag[o.side] || '—');
     h += `<tr>
       <td>${o.date}</td>
       <td class="n">${o.time}</td>
-      <td class="n">${o.dist} m</td>
+      <td class="n" title="${refTag || '距红绿灯'}">${o.dist} m<span style="color:#63707f">${o.ref==='gate'?'闸':'灯'}</span></td>
+      <td class="n">${o.dist_light} m</td>
+      <td style="color:#4d9ff2">${side}</td>
       <td class="n" style="color:#d9a13b">${o.lam_peak}</td>
       <td class="n" style="color:${o.over_mu>0?'#e2574c':'#3fb950'}">${o.over_mu>0?'+':''}${o.over_mu}</td>
       <td class="n">${o.wait_min} min</td>
@@ -1318,6 +1333,12 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     </tr>`;
   });
   h += '</tbody></table>';
+  h += `<div class="note" style="margin-top:8px">
+    「现场量到」后面的<b>闸</b>/<b>灯</b>是参照物。闸门在红绿灯北 +123m，
+    所以距闸门 396m 换算过来是到红绿灯 273m —— 这一层换算错了就是 123m 的偏差，
+    比一整天的队列波动还大。<b>侧道</b>那列必须每天记：它是模型推不出来、
+    只能现场看的量，也是拆「主道为什么变短」的关键。
+  </div>`;
 
   if (O.length >= 2){
     const lam = O.map(o=>o.lam_peak);
@@ -1329,13 +1350,122 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
                   : '波动中等，值得再攒几天';
     h += `<div class="tip" style="margin:16px 0 0">
       <b>${O.length} 天：</b>λ_peak 均值 ${mean.toFixed(0)}，标准差 ${sd.toFixed(0)}（变异系数 ${cv.toFixed(1)}%）—— ${verdict}。
-      距离均值 ${(O.reduce((a,o)=>a+o.dist,0)/O.length).toFixed(0)} m。
+      到红绿灯距离均值 ${(O.reduce((a,o)=>a+o.dist_light,0)/O.length).toFixed(0)} m。
+      <br>注意 λ_peak 的变异系数还含一层<b>采样相位噪声</b>：单次观测所在的那 1 分钟里，
+      队列本身就会摆动上百米（红灯期涨、绿灯期落）。所以 ${O.length} 天算出的离散度，
+      大部分可能不是需求在变，而是两次站的位置恰好差在周期的不同相位。要压掉它，
+      得固定相位采样（比如每次都在绿灯刚亮时）或记下当时是红是绿。
     </div>`;
   } else {
     h += `<div class="note" style="margin-top:12px">只有 1 条观测，还看不出波动。
       再攒几天，「每天差多少米」才有意义 —— 单天只能反解需求峰值，多天才能分出「需求在变」还是「能力在变」。</div>`;
   }
   el.innerHTML = h;
+})();
+
+/* ============ 两次观测之间差在哪（守恒分解） ============
+   走廊内车数守恒：主道灯南 + 主道灯北 + 侧道 = 常数。
+   所以主道的变化 = 总车数变化 − 侧道变化。
+   两项都让主道变短，但一个是「别人插队」，一个是「你来早了」。 */
+(function cmp(){
+  const O = (D.daily || []).slice().sort((a,b)=> (a.date < b.date ? -1 : 1));
+  const el = document.getElementById('cmp');
+  if (!el) return;
+  if (O.length < 2){
+    el.innerHTML = `<div class="note">至少需要 2 条观测才能比对。再报一天就够了。</div>`;
+    return;
+  }
+  const G = D.geometry, PARK = G.park;
+  const N_MAIN_NORTH = G.merge / PARK;                   // 24 辆
+  const SIDE_SHORT = (G.merge - G.split) / PARK;         // 12 辆
+  const SIDE_FULL  = G.merge / PARK;                     // 24 辆
+  const sideOf = o => typeof o.side === 'number' ? o.side
+                    : o.side === 'split' ? SIDE_SHORT : SIDE_FULL;
+
+  const A = O[O.length-2], B = O[O.length-1];
+  const rows = [A, B].map(o=>{
+    const m = o.dist_light / PARK, s = sideOf(o);
+    return { o, main: m, north: N_MAIN_NORTH, side: s, tot: m + N_MAIN_NORTH + s };
+  });
+  const [ra, rb] = rows;
+  const dMain = rb.main - ra.main, dSide = rb.side - ra.side, dTot = rb.tot - ra.tot;
+
+  let h = `<table><thead><tr>
+    <th>观测</th><th class="n">主道灯南</th><th class="n">主道灯北</th>
+    <th class="n">侧道</th><th class="n">走廊合计</th></tr></thead><tbody>`;
+  rows.forEach(r=>{
+    h += `<tr>
+      <td>${r.o.date} ${r.o.time}</td>
+      <td class="n">${r.main.toFixed(0)} 辆</td>
+      <td class="n">${r.north.toFixed(0)} 辆</td>
+      <td class="n" style="color:#4d9ff2">${r.side.toFixed(0)} 辆</td>
+      <td class="n">${r.tot.toFixed(0)} 辆</td></tr>`;
+  });
+  h += `<tr style="border-top:1px solid #2a3644">
+      <td><b>差 (后−前)</b></td>
+      <td class="n" style="color:#e2574c"><b>${dMain>0?'+':''}${dMain.toFixed(1)}</b></td>
+      <td class="n">0</td>
+      <td class="n" style="color:#4d9ff2"><b>${dSide>0?'+':''}${dSide.toFixed(1)}</b></td>
+      <td class="n">${dTot>0?'+':''}${dTot.toFixed(1)}</td></tr>`;
+  h += '</tbody></table>';
+
+  // 缺口拆成两条
+  const sEff = -dSide * PARK, tEff = dTot * PARK;
+  h += `<div class="grid g2" style="margin-top:16px">
+    <div class="card"><div class="kv">侧道多吸走
+      <b class="blue">${Math.abs(sEff).toFixed(0)} 米</b>
+      <span>${Math.abs(dSide).toFixed(1)} 辆 · 别人插队，主道被分流</span></div></div>
+    <div class="card"><div class="kv">总数本来就少
+      <b class="amber">${Math.abs(tEff).toFixed(0)} 米</b>
+      <span>${Math.abs(dTot).toFixed(1)} 辆 · 到得早，队列还没长起来</span></div></div>
+  </div>`;
+
+  // 时间效应独立验证。注意两点：
+//   1. A / B 本身已经是观测对象，不是 rows 里的 {o,...} 包装；
+//   2. series.xs_min 存的是「相对 t0 的分钟偏移」（0..162），不是钟表时刻。
+//      直接拿 7:43=463 去比会被静默夹到序列末端，算出 grow=0 而看不出错。
+  const gap = (toMin(B.time) - toMin(A.time));
+  const sm = D.series, T0 = D.meta.t0 * 60;          // 6.8 h → 408 min
+  const qa = qAt(sm, toMin(A.time) - T0), qb = qAt(sm, toMin(B.time) - T0);
+  const inRange = qa !== null && qb !== null;         // 观测时刻落在曲线定义域内？
+  const grow = inRange ? (qb - qa) / PARK : null;
+  const ok = inRange && Math.abs(grow - dTot) < Math.max(3, Math.abs(grow)*0.4);
+
+  h += `<div class="tip" style="margin-top:16px">
+    <b>独立验证：</b>后一次比前一次${gap>0?'晚':'早'} ${Math.abs(gap)} 分钟。
+    ${inRange
+      ? `按标定曲线算，走廊内总车数该变 <b>${grow>0?'+':''}${grow.toFixed(1)} 辆</b>（${(grow*PARK)>0?'+':''}${(grow*PARK).toFixed(0)} m），
+    实测 <b>${dTot>0?'+':''}${dTot.toFixed(1)} 辆</b>（${(dTot*PARK)>0?'+':''}${(dTot*PARK).toFixed(0)} m）。
+    ${ok ? '<b style="color:#3fb950">✓ 吻合</b> —— 时间这一项能独立说明总车数的变化，剩下归侧道。'
+         : '<b style="color:#d9a13b">⚠ 对不上</b> —— 除时间和侧道外还有第三项在动，先怀疑采样相位。'}`
+      : `<b style="color:#d9a13b">这一项没法验</b> —— 观测时刻不在标定曲线的时间窗内
+    （曲线覆盖 ${hmJS(D.meta.t0)} 之后约 2.7 小时），只能靠守恒分解。`}
+  </div>`;
+
+  // 相位噪声
+  h += `<div class="note" style="margin-top:12px">
+    <b>先别急着下结论：</b>单次观测所在的那 1 分钟里，队列本身就会摆动上百米
+    （红灯期涨、绿灯期落）。两次的差若小于这个幅度，就不能断定「人变没耐心了」——
+    很可能只是站的位置恰好差在周期的不同相位。
+    要彻底分开，下次记一下<b>当时是红灯还是绿灯</b>，或者干脆每次都在同一个相位采样。
+  </div>`;
+
+  el.innerHTML = h;
+
+  function toMin(t){ const [hh,mm] = t.split(':').map(Number); return hh*60+mm; }
+  // meta.t0 是小数小时（6.8），显示时要还原成 06:48
+  function hmJS(h){ const m = Math.round(h*60); return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`; }
+  function qAt(s, offMin){
+    // offMin 是相对 t0 的分钟偏移。序列步长 2 分钟，超出序列就返回 null ——
+    // 绝不能静默夹到端点，否则「越界」和「真的没涨」会给出同一个 0。
+    let best = -1, bd = 1e9;
+    for (let i=0;i<s.xs_min.length;i++){
+      const d = Math.abs(s.xs_min[i] - offMin);
+      if (d < bd){ bd = d; best = i; }
+    }
+    if (best < 0 || bd > 4) return null;
+    return s.queue[best];
+  }
 })();
 </script>
 </body>

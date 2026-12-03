@@ -111,11 +111,42 @@ try {
   });
 
   // 各面板是否都填上了内容
-  ['chart', 'cases', 'lcChart', 'wait', 'daily'].forEach(id => {
+  ['chart', 'cases', 'lcChart', 'wait', 'daily', 'cmp'].forEach(id => {
     const h = store[id] ? store[id].innerHTML : '';
     console.log(`${id.padEnd(8)} ${h.length ? h.length + ' 字符' : '★ 空'}`);
     if (!h.length) fail++;
   });
+
+  // cmp 是守恒分解，三个数必须自洽：侧道吸走的 + 时间占的 = 主道缩短的
+  // 数字对不上不会崩，但会把结论讲错，所以单独断言一遍
+  {
+    const h = store['cmp'] ? store['cmp'].innerHTML : '';
+    const stripped = h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const bad = /undefined|NaN|Infinity|\[object/.test(stripped);
+    if (bad) { console.log('✗ cmp 输出含 undefined/NaN'); fail++; }
+    // 两条观测都在场的情况下，必须出现「侧道多吸走」「总数本来就少」和守恒等式
+    if (!/侧道多吸走/.test(stripped) || !/总数本来就少/.test(stripped)) {
+      console.log('✗ cmp 缺少守恒分解两项'); fail++;
+    }
+    const m = stripped.match(/侧道多吸走\s*(\d+)\s*米[\s\S]*?总数本来就少\s*(\d+)\s*米/);
+    if (!m) { console.log('✗ cmp 两项数值没解析出来'); fail++; }
+    else console.log(`守恒分解：侧道 ${m[1]} m + 时间 ${m[2]} m = ${(+m[1]) + (+m[2])} m`);
+
+    // 独立验证必须真的算出一个数。series.xs_min 是相对 t0 的偏移，
+    // 拿钟表时刻去查会静默夹到序列末端、得出 -0.0 辆仍显示「对不上」，
+    // 这种「看着像正常数字」的错比崩溃更难发现，所以单独钉一条。
+    const iv = stripped.match(/走廊内总车数该变\s*([+-]?\d+\.\d)\s*辆/);
+    if (!iv) {
+      if (/没法验/.test(stripped)) { console.log('✗ 独立验证：观测时刻落在曲线定义域外，检查 xs_min 的偏移换算'); fail++; }
+      else { console.log('✗ 独立验证那一段没渲染出数字'); fail++; }
+    } else {
+      console.log(`独立验证：曲线预测 ${iv[1]} 辆`);
+      if (Math.abs(parseFloat(iv[1])) < 0.05) {
+        console.log('✗ 独立验证预测 0.0 辆 —— series 时间轴对不上，基本可断定取错了索引');
+        fail++;
+      }
+    }
+  }
 
   // 由 headline() 填的纯文本节点：以前这几处是硬编码（602m / 569m / 1978），
   // 模型参数一改就自相矛盾。这里断言它们真的被填了、且不是占位符。
