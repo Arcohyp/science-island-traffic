@@ -16,8 +16,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import geo
 import lane_change as lc
 from traffic_model import (N_LINK, N_SIDE, N_VIS, PARK, S_GATE, S_MERGE,
-                           S_SPLIT, S_TAIL, Params, at, best_f_left,
-                           cars_per_hour_over, fit_lambda_peak, hm, simulate,
+                           S_SPLIT, S_TAIL, Params, amplifier, at,
+                           best_f_left, cars_per_hour_over, fit_lambda_peak,
+                           hm, ridge, ridge_slope, side_stock, simulate,
                            smooth, sweep_f_left)
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -152,6 +153,62 @@ def lane_change_export() -> dict:
     所以这里几乎没有额外开销。
     """
     return lc.analysis()
+
+
+def degeneracy_export(base: Params | None = None) -> dict:
+    """导出「单点观测能说什么」那一节要的全部数据。
+
+    为什么必须在后端算：前端没有仿真引擎，脊线上的每一个 λ 都是一次
+    `fit_lambda_peak`（二分 40 轮 × 每次一整天的逐秒仿真）。把它搬到浏览器
+    不现实，所以这里算完直接塞进 data.json。
+
+    目标观测取 data/daily.json 里最新的一条 —— 每天记一条，这一节自动跟着走。
+    """
+    base = Params() if base is None else base
+    daily = ROOT / "data" / "daily.json"
+    obs = json.loads(daily.read_text(encoding="utf-8"))["obs"]
+    last = max(obs, key=lambda o: o["date"])
+
+    # 有 pts 就用坐标，没有就用口述 —— 和 daily/compare 保持同一条口径
+    if last.get("pts"):
+        import daily as _d
+        target = _d.from_points(last["pts"])[0]
+        src = "点位标注"
+    else:
+        target = float(last.get("dist_light", last["dist"]))
+        src = "口述读数"
+    t = hm_to_float(last["time"])
+
+    pts = ridge(target, t, base, f_lo=0.14, f_hi=0.34, n=11)
+    slope = ridge_slope(pts)
+    t_show = [t]
+    amp = amplifier(t_show, base, lams=[1600, 1700, 1800, 1900, 2000, 2100])
+    amp[0]["ref"] = True                       # 前端以这一行为 0% 参照
+    if pts:
+        p_lo = Params(**{**base.__dict__, "f_left": pts[0]["f_left"],
+                         "lam_peak": pts[0]["lam_peak"]})
+        p_hi = Params(**{**base.__dict__, "f_left": pts[-1]["f_left"],
+                         "lam_peak": pts[-1]["lam_peak"]})
+        stock = {"low": side_stock(p_lo, t), "high": side_stock(p_hi, t)}
+    else:
+        stock = {}
+
+    return {
+        "target": round(target, 1), "t": last["time"], "date": last["date"],
+        "src": src,
+        "pts": pts, "slope": round(slope) if pts else None,
+        "amp": amp,
+        # 今天实测到的侧道车数。模型给不出这个数（n 与 λ 无关，见
+        # traffic_model.side_stock 的注释），所以这里把「实测 vs 模型」
+        # 并排放出来，让看板自己承认这一点，而不是假装能解释。
+        "side_obs": last.get("side") if isinstance(last.get("side"), (int, float)) else None,
+        "stock": stock,
+    }
+
+
+def hm_to_float(s: str) -> float:
+    h, m = s.strip().split(":")
+    return int(h) + int(m) / 60
 
 
 def main(export: bool = True):
@@ -356,13 +413,16 @@ def main(export: bool = True):
 
     # ---- 导出
     if export:
+        # 序列步长 1 分钟，不是 2 分钟。观测时刻都是整分钟，
+        # 1 分钟网格能让前端直接命中，不用插值；2 分钟网格下 7:43 落在 7:42/7:44 正中，
+        # 「时间效应」那一项会算出 -4.7 辆而不是 -6.7 辆 —— 同一份数据两个答案。
         xs, qs, ls = [], [], []
         t = p.t0
         while t < 9.5:
             xs.append(round((t - p.t0) * 60))
             qs.append(round(at(sm, t)[1]))
             ls.append(round(p.lam(t)))
-            t += 2 / 60
+            t += 1 / 60
         curves = {}
         for lab, kw, _ in cases:
             pp = Params(**{**p.__dict__, **kw})
@@ -373,7 +433,7 @@ def main(export: bool = True):
             "meta": {
                 "title": "科学岛南门早高峰排队模型",
                 "crs": "GCJ-02",
-                "generated": "2026-12-02",
+                "generated": __import__("datetime").date.today().isoformat(),
                 "lambda_peak": round(lp),
                 "lam_nb_peak": round(nb_peak),
                 "lam_left_peak": round(left_peak),
@@ -421,6 +481,9 @@ def main(export: bool = True):
             "lane_change": lane_change_export(),
             "f_sweep": sweep_f_left(fs=[0.12, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24]),
         }
+        # 简并脊线：前端没有仿真引擎，必须后端算好。
+        # 用今天(最新)那条观测的 (时刻, 距离) 当目标，随便改 data/daily.json 就跟着变。
+        out["ridge"] = degeneracy_export()
         dst = ROOT / "site" / "data.json"
         # newline="\n" 必须显式指定：Windows 默认写 CRLF，会与 .gitattributes 的 LF 冲突，
         # 导致每次重建后 git 都显示工作区为脏（内容其实没变）。

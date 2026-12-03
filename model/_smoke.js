@@ -111,11 +111,38 @@ try {
   });
 
   // 各面板是否都填上了内容
-  ['chart', 'cases', 'lcChart', 'wait', 'daily', 'cmp'].forEach(id => {
+  ['chart', 'cases', 'lcChart', 'wait', 'daily', 'cmp', 'degen'].forEach(id => {
     const h = store[id] ? store[id].innerHTML : '';
     console.log(`${id.padEnd(8)} ${h.length ? h.length + ' 字符' : '★ 空'}`);
     if (!h.length) fail++;
   });
+
+  // 简并脊线：这一节的立论就是「每个点残差都是 0」。
+  // 若哪天后端导出漏了、或 ridge() 撞到二分边界混进了假点，
+  // 页面会照样渲染成一张漂亮的表，但结论已经失效 —— 所以必须断言。
+  {
+    const h = store['degen'] ? store['degen'].innerHTML : '';
+    const txt = h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const R = D.ridge || {};
+    const P = R.pts || [];
+    // 脊线至少要有 5 个点，否则「一条线」讲不成立
+    if (P.length < 5) { console.log(`✗ degen 脊线只有 ${P.length} 个点`); fail++; }
+    // 每个点的残差必须接近 0 —— 有非零残差说明那一点没真命中，是假点
+    const badResid = P.filter(r => Math.abs(r.resid) > 1.0);
+    if (badResid.length) {
+      console.log(`✗ degen 脊线含 ${badResid.length} 个未收敛点（残差 > 1m）`); fail++;
+    }
+    // λ 必须随 f_left 单调升 —— 这是脊线的物理含义，方向反了就是拟合出了问题
+    const up = P.every((r, i) => i === 0 || r.lam_peak >= P[i - 1].lam_peak - 1);
+    if (!up) { console.log('✗ degen 脊线 λ 非单调'); fail++; }
+    // 页面必须真的把两端的 λ 都印出来
+    const lamLo = Math.round(P[0] ? P[0].lam_peak : 0).toLocaleString('en-US');
+    const lamHi = Math.round(P.length ? P[P.length - 1].lam_peak : 0).toLocaleString('en-US');
+    if (lamLo && !txt.includes(lamLo)) { console.log(`✗ degen 没印出低端 λ=${lamLo}`); fail++; }
+    if (lamHi && !txt.includes(lamHi)) { console.log(`✗ degen 没印出高端 λ=${lamHi}`); fail++; }
+    if (!/侧道/.test(txt)) { console.log('✗ degen 缺侧道那段（今天新拿到的观测）'); fail++; }
+    console.log(`脊线：${P.length} 点 · λ ${lamLo}→${lamHi} · 斜率 ${R.slope} veh/h per 1pp · 侧道实测 ${R.side_obs} vs 模型 ${R.stock ? R.stock.low.side_implied : '?'} 辆`);
+  }
 
   // cmp 是守恒分解，三个数必须自洽：侧道吸走的 + 时间占的 = 主道缩短的
   // 数字对不上不会崩，但会把结论讲错，所以单独断言一遍
@@ -132,19 +159,34 @@ try {
     if (!m) { console.log('✗ cmp 两项数值没解析出来'); fail++; }
     else console.log(`守恒分解：侧道 ${m[1]} m + 时间 ${m[2]} m = ${(+m[1]) + (+m[2])} m`);
 
-    // 独立验证必须真的算出一个数。series.xs_min 是相对 t0 的偏移，
+    // 「时间能解释多少」必须真的算出一个数。series.xs_min 是相对 t0 的偏移，
     // 拿钟表时刻去查会静默夹到序列末端、得出 -0.0 辆仍显示「对不上」，
     // 这种「看着像正常数字」的错比崩溃更难发现，所以单独钉一条。
-    const iv = stripped.match(/走廊内总车数该变\s*([+-]?\d+\.\d)\s*辆/);
+    const iv = stripped.match(/总车数该变\s*([+-]?\d+\.\d)\s*辆/);
     if (!iv) {
-      if (/没法验/.test(stripped)) { console.log('✗ 独立验证：观测时刻落在曲线定义域外，检查 xs_min 的偏移换算'); fail++; }
-      else { console.log('✗ 独立验证那一段没渲染出数字'); fail++; }
+      if (/没法验/.test(stripped)) { console.log('✗ 时间效应：观测时刻落在曲线定义域外，检查 xs_min 的偏移换算'); fail++; }
+      else { console.log('✗ 时间效应那一段没渲染出数字'); fail++; }
     } else {
-      console.log(`独立验证：曲线预测 ${iv[1]} 辆`);
+      console.log(`时间效应：曲线预测 ${iv[1]} 辆 · 剩下 ${(stripped.match(/剩下\s*([+-]?\d+\.\d)\s*辆/) || [])[1] || '?'} 辆`);
       if (Math.abs(parseFloat(iv[1])) < 0.05) {
-        console.log('✗ 独立验证预测 0.0 辆 —— series 时间轴对不上，基本可断定取错了索引');
+        console.log('✗ 时间效应预测 0.0 辆 —— series 时间轴对不上，基本可断定取错了索引');
         fail++;
       }
+      // 守恒等式也必须出现：d_main = d_tot − d_side
+      if (!/ⓐ|ⓑ/.test(stripped)) { console.log('✗ cmp 没给出 ⓐ/ⓑ 两种可能'); fail++; }
+    }
+
+    // 序列网格必须是整分钟的。前端 qAt 现在做线性插值，网格再粗也不会崩，
+    // 但「观测时刻正好落在网格上」这个性质一丢，看板和 compare.py 就会各报一个数
+    // （曾经是 -8.0 vs -6.0 辆）。这里直接钉住步长。
+    const gxs = D.series.xs_min;
+    const step = gxs.length > 1 ? gxs[1] - gxs[0] : 0;
+    if (step !== 1) {
+      console.log(`✗ series 网格步长 ${step} 分钟，应为 1 —— 看板与 compare.py 会在「时间效应」上分歧`);
+      fail++;
+    }
+    if (gxs.length !== D.series.queue.length || gxs.length !== D.series.lambda.length) {
+      console.log('✗ series 三条序列长度不一致'); fail++;
     }
   }
 

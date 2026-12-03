@@ -381,3 +381,90 @@ def best_f_left(**kw) -> dict:
     """漂移绝对值最小的 f_left —— 用平台期观测反解出来的那一个。"""
     rows = sweep_f_left(**kw)
     return min(rows, key=lambda r: abs(r["drift"]))
+
+
+def ridge(target: float, t: float, base: Params | None = None,
+          f_lo: float = 0.14, f_hi: float = 0.34, n: int = 11) -> list[dict]:
+    """简并脊线：扫 f_left，每次反解出能命中 target 的 λ_peak。
+
+    为什么会有这条线
+    ----------------
+    模型有两个未知量 —— λ_peak（总需求）和 f_left（左转占比）——
+    而一天只能量一个数（某时刻队尾多远）。一个方程两个未知数，
+    解出来的是**一条线**，不是点。线上每一点都对得上观测。
+
+    所以「反解出 λ=1753，需求降了 3%」这种说法不成立：
+    那只是把 f_left 按 0.18 钉死之后的一个切片。f_left 取 0.14 时
+    λ=1580（车少、几乎都直行），取 0.30 时 λ=2209（车多、更多人去侧道），
+    两个故事对同一份观测同样拟合。
+
+    f_left 低于约 0.13 时 fit_lambda_peak 会撞到二分下界（残差不为 0），
+    那种点不能算「命中」，直接跳过 —— 否则会画出一条假装收敛的尾巴。
+    """
+    base = Params() if base is None else base
+    out = []
+    for k in range(n):
+        fl = f_lo + (f_hi - f_lo) * k / (n - 1)
+        p = Params(**{**base.__dict__, "f_left": fl})
+        try:
+            lp = fit_lambda_peak(p, target=target, t_target=t)
+        except Exception:
+            continue
+        p2 = Params(**{**base.__dict__, "f_left": fl, "lam_peak": lp})
+        resid = at(smooth(simulate(p2)), t)[1] - target
+        if abs(resid) > 1.0:        # 撞到二分边界，不是真命中
+            continue
+        out.append({"f_left": round(fl, 4), "lam_peak": round(lp),
+                    "resid": round(resid, 1)})
+    return out
+
+
+def ridge_slope(pts: list[dict]) -> float:
+    """脊线斜率：f_left 每升 1 个百分点，为维持同一距离需要 λ 变多少 veh/h。"""
+    if len(pts) < 2:
+        return float("nan")
+    a, b = pts[0], pts[-1]
+    return (b["lam_peak"] - a["lam_peak"]) / (b["f_left"] - a["f_left"]) / 100.0
+
+
+def amplifier(ts: list[float], base: Params | None = None,
+              lams: list[float] | None = None) -> list[dict]:
+    """放大器：λ 动一点，队列动多少。
+
+    μ_merge = 1650 是唯一真瓶颈，而早高峰 λ 只比它高 100~200。
+    在 λ≈μ 附近队列长度 ≈ (λ−μ)×时长，所以 λ 动 3% 能放大成队列动 35%。
+    这是「队列短了 149m」不能直接读成「需求少了 37%」的原因。
+    """
+    base = Params() if base is None else base
+    lams = [1700, 1750, 1800, 1850, 1900] if lams is None else lams
+    out = []
+    for lam in lams:
+        p = Params(**{**base.__dict__, "lam_peak": float(lam)})
+        sm = smooth(simulate(p))
+        out.append({"lam": lam, "over": round(lam - base.mu_merge),
+                    "q": [round(at(sm, t)[1]) for t in ts]})
+    return out
+
+
+def side_stock(p: Params, t: float) -> dict:
+    """灯北链路在 t 时刻的存量拆解。
+
+    这是今天(12-03)新增侧道观测之后必须补的一个诊断：
+    模型里链路存量 n 是**两股流共用**的一个数，不区分主道/侧道。
+    而现场能量到「侧道队尾排到 s=+19.9」——那是侧道单独的车数。
+
+    若 n 基本不随 λ 变，就说明侧道观测量在当前模型里**无法**拆开
+    简并的脊线。与其编一个解释，不如把这个局限直接摆出来。
+    """
+    rec = simulate(p)
+    win = [r for r in rec if t - p.cycle / 2 / 3600 <= r[0] <= t + p.cycle / 2 / 3600]
+    if not win:
+        return {}
+    n_pk = max(r[2] for r in win)
+    return {
+        "n_peak": round(n_pk, 1),
+        "cap_link": round(p.cap_link, 1),
+        "main_north": round(S_MERGE / PARK, 1),
+        # 链路里除去「主道灯北那 24 辆」剩下的，才可能是侧道的
+        "side_implied": round(max(0.0, n_pk - S_MERGE / PARK), 1),
+    }

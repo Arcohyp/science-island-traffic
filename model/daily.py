@@ -64,9 +64,56 @@ def to_light_dist(obs: dict) -> float:
     raise ValueError(f"未知参照物 ref={ref!r}，只支持 'light' / 'gate'")
 
 
+def from_points(rel: str) -> tuple[float, float | None]:
+    """从当天标注文件算出 (到红绿灯距离, 侧道车数)。
+
+    为什么优先用坐标而不是口述读数
+    ------------------------------
+    口述「距闸门 396m」有两个问题：
+
+      ① 参照物歧义 —— 主道闸门 s=+122、侧道闸门 s=+120，横向并排 17m。
+         按哪个换算差 17m，比一天的队列波动还大。
+      ② 朝向差异 —— 人坐在车里看的是沿路里程，不是直线距离。
+
+    2026-12-03 实检：口述 396 若按侧道闸门换算，s = −257，
+    与点位算出的 −254.8 只差 2.2m；按主道闸门换算则差 19m。
+    所以口述值没错，是我一开始选错了参照闸门。
+
+    有坐标就用坐标，坐标是硬的；口述值降级为交叉检验。
+    """
+    import geo_audit
+    path = pathlib.Path(rel)
+    if not path.is_absolute():
+        path = ROOT / path
+    d = json.loads(path.read_text(encoding="utf-8"))
+    P = {p["i"]: p for p in d["points"]}
+    light = next((p["gcj"] for p in d["points"] if "红绿灯" in p["name"]),
+                 [31.884550, 117.171462])
+    s_of = geo_audit.project_corridor(d["points"], light)
+
+    tail = next((i for i in P if "队尾排队点" in P[i]["name"]
+                 and "侧车" not in P[i]["name"]), None)
+    side = next((i for i in P if "侧车道队尾" in P[i]["name"]), None)
+    if tail is None:
+        raise ValueError(f"{rel} 里找不到「队尾排队点」")
+
+    dist_light = abs(s_of[tail])
+    side_cars = None
+    if side is not None:
+        side_cars = round((S_MERGE - s_of[side]) / PARK, 1)
+    return dist_light, side_cars
+
+
 def solve(obs: dict, base: Params) -> dict:
     """对单日观测反解 λ_peak，并给出该天的全部派生量。"""
-    dist = to_light_dist(obs)
+    # 有标注点就以坐标为准：口述读数只做交叉检验，不参与反解
+    pts_side = None
+    if obs.get("pts"):
+        dist, pts_side = from_points(obs["pts"])
+        src = "点位"
+    else:
+        dist = to_light_dist(obs)
+        src = "口述"
     lp = fit_lambda_peak(base, target=dist, t_target=obs["t"])
     p = Params(**{**base.__dict__, "lam_peak": lp})
     sm = smooth(simulate(p))
@@ -87,6 +134,8 @@ def solve(obs: dict, base: Params) -> dict:
     return {
         **obs,
         "dist_light": dist,
+        "dist_src": src,
+        "side_pts": pts_side,
         "lam_peak": lp,
         "light_cap": p.light_cap(lp),
         "peak_m": peak[1],

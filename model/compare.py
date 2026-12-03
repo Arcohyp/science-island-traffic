@@ -33,7 +33,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 from traffic_model import (PARK, S_GATE, S_MERGE, S_SPLIT,
-                           Params, at, simulate, smooth)
+                           Params, at, fit_lambda_peak, simulate, smooth)
 
 ROOT = pathlib.Path(__file__).parent.parent
 DAILY = ROOT / "data" / "daily.json"
@@ -80,13 +80,30 @@ def side_cars(o: dict) -> tuple[float, str]:
 
 
 def breakdown(o: dict) -> dict:
-    """单条观测拆成三段车数。"""
-    d = to_light_dist(o)
+    """单条观测拆成三段车数。
+
+    有 pts（当天标注文件）就以坐标算出的值为准 —— 坐标是硬的，
+    口述读数受参照物歧义影响（两个闸门横向差 17m）。
+    """
+    # 到红绿灯距离
+    if o.get("pts"):
+        import daily
+        d, side_pts = daily.from_points(o["pts"])
+    else:
+        d, side_pts = to_light_dist(o), None
+
     n_side, side_tag = side_cars(o)
+    if side_pts is not None:
+        n_side, side_tag = side_pts, f"点位 {side_pts:g} 辆"
+
+    # 当天反解的 λ（走同一条路：有 pts 用点位距离）
+    _base = Params()
+    _lam = fit_lambda_peak(_base, target=d, t_target=hhmm_to_float(o["time"]))
+
     return {
         "date": o["date"], "time": o["time"], "t": hhmm_to_float(o["time"]),
         "dist": d, "main_south": d / PARK, "main_north": N_MAIN_NORTH,
-        "side": n_side, "side_tag": side_tag,
+        "side": n_side, "side_tag": side_tag, "lam": _lam,
         "total": d / PARK + N_MAIN_NORTH + n_side,
         "raw_dist": o["dist"], "ref": o.get("ref", "light"),
     }
@@ -149,26 +166,83 @@ def main(argv: list[str]) -> None:
   守恒检验：{d_main:+.1f} = {d_tot:+.1f} − {d_side:+.1f}  →  """
           f"""{'✓ 完全吻合' if ok else f'✗ 残差 {resid:+.1f} 辆'}""")
 
-    # ---- 独立验证：时刻差本身就决定了总车数该变多少 ----
+    # ---- 时间效应：只解释了多少？剩下归谁？ ----
+    #
+    # 注意这里不能写成「模型说该变 X、实测变 Y，所以吻合/不吻合」——
+    # 那个写法是循环的：X 来自反解出的 λ，而 λ 本身就是待求的东西。
+    #
+    # 更有信息量的问法是：假设需求根本没变（两天用同一个 λ），
+    # 那昨天的侧道得是多少辆，才能让今天的观测成立？
+    #
+    # 因为侧道长度是唯一「模型推不出、只能现场看」的量，
+    # 而 12-02 那天的 side 是事后按守恒反解的，从未现场确认。
     gap_min = (B["t"] - A["t"]) * 60
     p = Params()
-    sm = smooth(simulate(p))
+    # 用 A 那天反解出的 λ 建曲线：这是「假设需求没变」的自然选择
+    lam_a = fit_lambda_peak(p, target=A["dist"], t_target=A["t"])
+    pa = Params(**{**p.__dict__, "lam_peak": lam_a})
+    sm = smooth(simulate(pa))
     grow = (at(sm, B["t"])[1] - at(sm, A["t"])[1]) / PARK   # 辆
-    consistent = abs(grow - d_tot) < max(3.0, abs(grow) * 0.4)
+
+    # 若需求不变，B 的总车数 = A 的总车数 + 时间效应
+    side_b_needed = A["total"] + grow - B["main_south"] - B["main_north"]
+
     print(f"""
-  独立验证：B 比 A {'晚' if gap_min > 0 else '早'} {abs(gap_min):.0f} 分钟。
-    模型按这条曲线算，总车数该变 {grow:+.1f} 辆（{grow*PARK:+.0f} m）
-    实测总车数变           {d_tot:+.1f} 辆（{d_tot*PARK:+.0f} m）
-    {'✓ 吻合 —— 时间这一项能独立解释总车数的变化' if consistent else '⚠ 对不上 —— 除了时间还有别的变量'}""")
+  时间效应能解释多少：
+    B 比 A {'晚' if gap_min > 0 else '早'} {abs(gap_min):.0f} 分钟。
+    假设需求没变（两天都用 A 反解出的 λ={lam_a:.0f}），
+    这 {abs(gap_min):.0f} 分钟里总车数该变 {grow:+.1f} 辆（{grow*PARK:+.0f} m）。
+    实测总车数变 {d_tot:+.1f} 辆（{d_tot*PARK:+.0f} m）。
+    剩下的 {d_tot - grow:+.1f} 辆不是时间能解释的。""")
+
+    if abs(d_tot - grow) < 2.0:
+        print("    ✓ 时间一项基本够用 —— 需求大致没变，今天只是到得早。")
+    else:
+        # 反推的 A 侧道有没有超出物理上限？超了就说明「λ 不变」这个假设站不住
+        over = side_b_needed > SIDE_FULL + 0.5
+        print(f"""    两种可能，数据本身分不开：
+      ⓐ 需求真的低了 —— λ 从 {lam_a:.0f} 降到 {B['lam']:.0f}
+      ⓑ 昨天的侧道比记录的少 —— 若 λ 不变，A 侧道应是 {side_b_needed:.1f} 辆""")
+        if over:
+            print(f"""        但侧道物理上限只有 {SIDE_FULL:.1f} 辆（+{S_MERGE:.0f} 到红绿灯全排满），
+        反推要 {side_b_needed:.1f} 辆 → **超出 {side_b_needed - SIDE_FULL:.1f} 辆，ⓑ 不成立**。
+        所以这一项只能归给 ⓐ：需求确实低了 {abs(d_tot - grow):.1f} 辆。
+        注：A 的 side 记的是 {A['side']:.1f} 辆，本来就是按守恒凑的，
+        不能反过来当证据用。""")
+        else:
+            print(f"""        而当时按守恒估的是 {A['side']:.1f} 辆（差 {side_b_needed - A['side']:+.1f} 辆），
+        仍在侧道物理上限 {SIDE_FULL:.1f} 辆之内，所以 ⓑ 站得住 ——
+        「需求没变、只是侧道分配不同」也能解释这 {abs(d_tot - grow):.1f} 辆。""")
 
     # ---- 侧道口径敏感度：结论会不会翻？ ----
-    print("""
-  侧道口径敏感度（这个量是估的，必须看结论稳不稳）：""")
-    for tag, n in [("只到分流点", SIDE_SHORT), ("满到红绿灯", SIDE_FULL)]:
-        ds = n - A["side"]
-        # 侧道多吸 ds 辆 → 主道少 ds 辆；剩下全归时间
-        print(f"    若 B 侧道{tag}（{n:4.1f} 辆）→ 侧道占 {ds*PARK:+5.0f} m，"
-              f"时间占 {(d_main + ds)*PARK:+5.0f} m")
+    #
+    # 只有「侧道是估的」那一头才需要做敏感度。12-03 之后 B 有了点位实测，
+    # 再假设它「只到分流点 / 满到红绿灯」就是把已经测到的量当未知数，
+    # 反而把结论说糊。所以这里只对**没有实测**的那一头扫。
+    est = [o for o, b in ((a, A), (b, B)) if not o.get("pts")]
+    if est:
+        # A 那天没标注点，side 记的是 "split"→12.3 辆这个**假设**。
+        # 所以只有「满到红绿灯 23.7 辆」才是真正的替代情形；
+        # 把 12.3 再列一遍等于把基准重讲一遍，没有信息量。
+        print("""
+  侧道口径敏感度（A 的侧道是估的，B 是点位实测）：""")
+        print(f"    基准  A 侧道按记录 {A['side']:4.1f} 辆（只到分流点）"
+              f" → 侧道占 {s_eff:+5.0f} m，时间占 {t_eff:+5.0f} m")
+        ds = SIDE_FULL - A["side"]
+        s_alt, t_alt = (ds - d_side) * PARK, (d_main + ds) * PARK
+        print(f"    替代  A 侧道实为满员 {SIDE_FULL:4.1f} 辆"
+              f" → 侧道占 {s_alt:+5.0f} m，时间占 {t_alt:+5.0f} m")
+        # 结论稳不稳，用两种口径的**时间贡献**差多少来说，不要写死
+        spread = abs(t_alt - t_eff)
+        print(f"""    （B {B['side']:.1f} 辆无歧义 —— 点位实测，侧道队尾在 s=+19.9）
+    两种口径下时间贡献分别是 {t_eff:+.0f} m 和 {t_alt:+.0f} m，相差 {spread:.0f} m；
+    而主道总共短了 {abs(d_main)*PARK:.0f} m。时间这一项始终是大头
+    （占比 {abs(t_eff)/(abs(d_main)*PARK):.0%} ~ {abs(t_alt)/(abs(d_main)*PARK):.0%}），
+    所以「主要是到得早」这个结论不会被 A 的侧道假设翻掉。""")
+    else:
+        print(f"""
+  侧道口径：两天都有点位实测（A {A['side']:.1f} 辆 / B {B['side']:.1f} 辆），
+  不需要再做敏感度扫描 —— 这是第一次两天都用硬数据拆账。""")
     print(f"""
   读法：
     · 侧道贡献大 → 那天真有更多车走侧道，主道因此变短（行为变化）

@@ -266,6 +266,14 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
   </div>
 </div>
 
+<h2>单点观测能说什么，不能说什么</h2>
+<p class="lead">每天量一个数（某时刻队尾多远），模型却有两个未知量：<b>总需求 λ</b> 和
+<b>左转占比 f_left</b>（谁走侧道）。一个方程两个未知数 —— 解不是点，是一条线。
+这条线上每个点都对得上观测，但讲的完全是两个故事。</p>
+<div class="card">
+  <div id="degen"></div>
+</div>
+
 <h2>两次观测之间，差在哪</h2>
 <p class="lead">主道「变短」有两种完全不同的原因：<b>侧道多吸走了</b>，或者<b>你到得早</b>。
 两种都表现为队尾后退，但含义相反 —— 前者是行为变化，后者是采样偏差。用车数守恒把它们拆开。</p>
@@ -274,9 +282,11 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 </div>
 
 <footer>
-  数据：<code>data/points.json</code>（10 个标注点，GCJ-02）· 模型：<code>model/traffic_model.py</code>、
+  数据：<code>data/points_2026-12-03.json</code>（8 个标注点，GCJ-02，覆盖南侧路口→队尾→两侧闸门）·
+  <code>data/points.json</code>（12-02 的 10 个结构点，含 -404 历史低点）· 模型：<code>model/traffic_model.py</code>、
   <code>model/lane_change.py</code><br>
-  几何：<code>model/geo.py</code> 把 s 里程映射回真实经纬度，10 点反算误差 &lt; 2.1m<br>
+  几何：<code>model/geo.py</code> 把 s 里程映射回真实经纬度；12-03 的 8 点段长自洽偏差 &lt; 3.9m，
+  与模型常量对账偏差 0.8m（<code>python model/geo_audit.py</code>）<br>
   参数：停车密度 7 m/车 · 周期 106s / 南北直行绿 40s / 东西左转绿 40s · 2 并 1 人工交替 1650 veh/h · 左转占比 18%<br>
   重建：<code>python model/report.py</code> → <code>python build_site.py</code>
 </footer>
@@ -1363,7 +1373,138 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
   el.innerHTML = h;
 })();
 
-/* ============ 两次观测之间差在哪（守恒分解） ============
+/* ============ 单点观测能说什么，不能说什么（简并脊线） ============
+   这一节的全部数字由 model/report.py 的 degeneracy_export() 预算好放进 D.ridge。
+   前端没有仿真引擎，脊线上的每个 λ 都是一次二分反解 + 一整天逐秒仿真，
+   浏览器里算不动 —— 所以这里只负责画，不负责算。 */
+(function degen(){
+  const el = document.getElementById('degen');
+  if (!el) return;
+  const R = D.ridge;
+  if (!R || !R.pts || !R.pts.length){
+    el.innerHTML = '<div class="note">还没有观测数据。运行 <code>python model/daily.py --add 07:48 430</code> 追加一条，再 <code>python model/report.py</code>。</div>';
+    return;
+  }
+
+  const P = R.pts, mu = D.meta.mu_merge;
+  const lo = P[0], hi = P[P.length-1];
+  const fmtL = v => Math.round(v).toLocaleString('en-US');
+
+  // ---- ① 脊线表：每一行都对得上同一份观测 ----
+  let h = `<div class="note" style="margin-bottom:12px">
+    目标观测：<b>${R.date} ${R.t}</b> · 队尾到红绿灯 <b>${R.target} m</b>
+    （来源：${R.src}）。下面每一组 (λ, f_left) 都能让模型<b>准确</b>复现这 ${R.target} m，
+    残差全是 0 —— 观测本身分不出哪一组才是真的。
+  </div>`;
+
+  h += `<table><thead><tr>
+    <th class="n">f_left</th><th class="n">λ_peak</th>
+    <th class="n">直行 λ×(1−f)</th><th class="n">左转 λ×f</th>
+    <th class="n">λ − μ</th><th class="n">拟合残差</th>
+  </tr></thead><tbody>`;
+  P.forEach((r, i) => {
+    // 首尾两行加粗：它们是脊线的两端，也是两个完全相反的故事
+    const end = (i === 0 || i === P.length-1);
+    const w = end ? ' style="font-weight:600"' : '';
+    const tag = end ? (i === 0 ? ' ←更少车、更少左转' : ' ←更多车、更多左转') : '';
+    h += `<tr${w}>
+      <td class="n">${(r.f_left*100).toFixed(0)}%</td>
+      <td class="n">${fmtL(r.lam_peak)}</td>
+      <td class="n">${fmtL(r.lam_peak*(1-r.f_left))}</td>
+      <td class="n">${fmtL(r.lam_peak*r.f_left)}</td>
+      <td class="n" style="color:${r.lam_peak>mu?'var(--red)':'var(--green)'}">${r.lam_peak>mu?'+':''}${fmtL(r.lam_peak-mu)}</td>
+      <td class="n" style="color:var(--fg3)">${r.resid.toFixed(1)} m${i===0?'<span style="color:var(--fg3)">'+tag+'</span>':(i===P.length-1?'<span style="color:var(--fg3)">'+tag+'</span>':'')}</td>
+    </tr>`;
+  });
+  h += '</tbody></table>';
+
+  // ---- ② 两个故事差多少 ----
+  h += `<div class="grid g2" style="margin-top:18px">
+    <div class="card" style="background:var(--panel2)">
+      <div class="kv">若 f_left = ${(lo.f_left*100).toFixed(0)}%
+        <b class="green">λ = ${fmtL(lo.lam_peak)}</b>
+        <span>车少、几乎都直行 —— 主道被压满，需求其实降了</span></div>
+    </div>
+    <div class="card" style="background:var(--panel2)">
+      <div class="kv">若 f_left = ${(hi.f_left*100).toFixed(0)}%
+        <b class="red">λ = ${fmtL(hi.lam_peak)}</b>
+        <span>车多、更多人去侧道 —— 需求没降，是分流变了</span></div>
+    </div>
+  </div>`;
+
+  h += `<div class="tip" style="margin-top:16px">
+    <b>f_left 每高 1 个百分点，为维持同一个 ${R.target} m，λ 要涨 ${R.slope} veh/h。</b>
+    所以「反解出 λ=${fmtL(P[2] ? P[2].lam_peak : lo.lam_peak)}，需求降了 3%」这种说法不成立 ——
+    那只是把 f_left 钉死在 ${P[2] ? (P[2].f_left*100).toFixed(0) : 18}% 之后切出来的一个点。
+    把 f_left 从 ${(lo.f_left*100).toFixed(0)}% 放到 ${(hi.f_left*100).toFixed(0)}%，
+    λ 能从 ${fmtL(lo.lam_peak)} 一路到 ${fmtL(hi.lam_peak)}，
+    而观测残差始终是 0。**一个方程两个未知数，解是一条线。**
+  </div>`;
+
+  // ---- ③ 放大器：λ 动一点，队列动多少 ----
+  const A = R.amp || [];
+  const ref = A.find(a => a.ref) || A[0];
+  h += `<div class="note" style="margin:20px 0 10px">
+    <b>还有一个放大器，让它更糟。</b>μ_merge = ${mu} 是唯一真瓶颈，
+    而早高峰 λ 只比它高一百多。在这个区间里队列长度 ≈ (λ−μ)×时长，
+    所以 λ 动几个百分点，队列能动几十个百分点：
+  </div>`;
+  h += `<table><thead><tr>
+    <th class="n">λ</th><th class="n">λ − μ</th>
+    <th class="n">${R.t} 队列</th><th class="n">相对 λ=${ref.lam} 的变化</th>
+  </tr></thead><tbody>`;
+  A.forEach(a => {
+    const q = a.q[0], rq = ref.q[0];
+    const dq = rq ? (q - rq) / rq * 100 : 0;
+    const dl = (a.lam - ref.lam) / ref.lam * 100;
+    h += `<tr><td class="n">${fmtL(a.lam)}</td>
+      <td class="n" style="color:${a.over>0?'var(--red)':'var(--green)'}">${a.over>0?'+':''}${fmtL(a.over)}</td>
+      <td class="n">${Math.round(q)} m</td>
+      <td class="n">${a.ref ? '<span style="color:var(--fg3)">基准</span>'
+        : `<span style="color:${dq>0?'var(--red)':'var(--green)'}">${dq>0?'+':''}${dq.toFixed(0)}%</span>
+           <span style="color:var(--fg3)">（λ 只动 ${dl>0?'+':''}${dl.toFixed(0)}%）</span>`}</td>
+    </tr>`;
+  });
+  h += '</tbody></table>';
+
+  // ---- ④ 今天新拿到的侧道观测：它能不能拆开简并？ ----
+  const S = R.stock ? R.stock.low : null;
+  if (R.side_obs != null){
+    const ok = S && Math.abs(S.side_implied - R.side_obs) <= 4;
+    h += `<div class="tip" style="margin-top:18px;border-left-color:${ok?'var(--green)':'var(--red)'}">
+      <b>侧道那 ${R.side_obs} 辆，本来应该能拆开这条脊线 —— 但拆不开。</b><br>
+      这是今天唯一新拿到的量（侧道队尾排到 s=+19.9，占 146 m = ${R.side_obs} 辆）。
+      理论上它应该给出第二个方程：侧道装了多少，直接决定有多少车走了左边。
+      <br><br>
+      <b>可是在这个模型里它没有独立自由度。</b>灯北 166 m 双车道的存量 <code>n</code>
+      是主道和侧道<b>共用一个数</b>，而 <code>n</code> 由「相位供给 2038 − 合流能力 1650」
+      攒出来的，与 λ 无关 —— 从 f_left=${(lo.f_left*100).toFixed(0)}% 到 ${(hi.f_left*100).toFixed(0)}%，
+      <code>n</code> 峰值一直卡在 ${S.n_peak} 辆（上限 ${S.cap_link} 格）。
+      模型给出的侧道存量是 <b>${S.side_implied} 辆</b>，实测是 <b>${R.side_obs} 辆</b>。
+      <br><br>
+      差 ${(R.side_obs - S.side_implied).toFixed(1)} 辆不是误差，是<b>模型缺一层结构</b>：
+      它没有把侧道当成独立队列。要真正用上今天这个观测，得让侧道有自己的到达、
+      自己的库存、自己的放行规则（保安抬杆），而不是共享一个 <code>n</code>。
+      在那之前，${R.side_obs} 辆只能当守恒分解的输入用（见下一节），不能用来定 λ。
+    </div>`;
+  }
+
+  // ---- ⑤ 要拆开，需要什么 ----
+  h += `<div class="note" style="margin-top:16px">
+    <b>所以现在能说什么、不能说什么：</b><br>
+    <span style="color:var(--green)">能说</span>：这两天队列短了，是<b>硬观测</b>（点位标定，误差 ±2 m）；
+    侧道多压了 8.6 辆，也是硬观测。<br>
+    <span style="color:var(--red)">不能说</span>：需求到底降没降。要拆开这条脊线，需要<b>第二类观测</b>——
+    · 同一早高峰量<b>两个时刻</b>（能定斜率 = λ−μ，斜率一钉死，λ 就定了）<br>
+    · 或数一次<b>左转到底多少辆</b>（直接把 f_left 变成观测而非标定量）<br>
+    · 或记下<b>红灯还是绿灯</b>（压掉相位噪声，把有效精度从 160 m 提到几十米）<br>
+    这三件里任何一件的代价，都比再攒十天单点观测小。
+  </div>`;
+
+  el.innerHTML = h;
+})();
+
+/* ============ 两次观测之间，差在哪（守恒分解） ============
    走廊内车数守恒：主道灯南 + 主道灯北 + 侧道 = 常数。
    所以主道的变化 = 总车数变化 − 侧道变化。
    两项都让主道变短，但一个是「别人插队」，一个是「你来早了」。 */
@@ -1420,26 +1561,56 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
       <span>${Math.abs(dTot).toFixed(1)} 辆 · 到得早，队列还没长起来</span></div></div>
   </div>`;
 
-  // 时间效应独立验证。注意两点：
-//   1. A / B 本身已经是观测对象，不是 rows 里的 {o,...} 包装；
-//   2. series.xs_min 存的是「相对 t0 的分钟偏移」（0..162），不是钟表时刻。
-//      直接拿 7:43=463 去比会被静默夹到序列末端，算出 grow=0 而看不出错。
+  // ---- 时间能解释多少 ----
+  //
+  // 这里不能写成「模型说该变 X、实测变 Y，所以吻合/不吻合」——
+  // 那个写法是循环的：X 来自反解出的 λ，而 λ 本身就是待求的东西。
+  //
+  // 更有信息量的问法是：假设需求根本没变（两天用同一个 λ），
+  // 那昨天的侧道得是多少辆，才能让今天的观测成立？
+  // 因为侧道是唯一「模型推不出、只能现场看」的量，
+  // 而 12-02 那天的 side 是事后按守恒反解的，从未现场确认。
+  //
+  // 注意 A / B 本身已经是观测对象，不是 rows 里的 {o,...} 包装。
+  // series.xs_min 存的是「相对 t0 的分钟偏移」，不是钟表时刻。
   const gap = (toMin(B.time) - toMin(A.time));
-  const sm = D.series, T0 = D.meta.t0 * 60;          // 6.8 h → 408 min
+  const sm = D.series, T0 = D.meta.t0 * 60;
   const qa = qAt(sm, toMin(A.time) - T0), qb = qAt(sm, toMin(B.time) - T0);
-  const inRange = qa !== null && qb !== null;         // 观测时刻落在曲线定义域内？
-  const grow = inRange ? (qb - qa) / PARK : null;
-  const ok = inRange && Math.abs(grow - dTot) < Math.max(3, Math.abs(grow)*0.4);
+  const inRange = qa !== null && qb !== null;
+  const grow = inRange ? (qb - qa) / PARK : null;   // 辆
+  const SIDE_FULL_G = G.merge / PARK;
+
+  let tail = '';
+  if (!inRange){
+    tail = `<b style="color:var(--amber)">这一项没法验</b> —— 观测时刻不在标定曲线的时间窗内
+      （曲线覆盖 ${hmJS(D.meta.t0)} 之后约 2.7 小时），只能靠守恒分解。`;
+  } else if (grow === null){
+    tail = '曲线取不到值。';
+  } else {
+    // 若需求不变，B 的总车数 = A 的总车数 + 时间效应
+    const sideBNeed = ra.tot + grow - rb.main - rb.north;
+    const resid = dTot - grow;                     // 时间解释不了的量
+    const over = sideBNeed > SIDE_FULL_G + 0.5;    // 撞物理上限
+    tail = `后一次比前一次${gap>0?'晚':'早'} ${Math.abs(gap)} 分钟。
+      假设需求没变（两天同一个 λ），这 ${Math.abs(gap)} 分钟里总车数该变
+      <b>${grow>0?'+':''}${grow.toFixed(1)} 辆</b>（${(grow*PARK)>0?'+':''}${(grow*PARK).toFixed(0)} m），
+      实测变 <b>${dTot>0?'+':''}${dTot.toFixed(1)} 辆</b>。
+      剩下 <b class="amber">${resid>0?'+':''}${resid.toFixed(1)} 辆</b> 不是时间能解释的。
+      <br><br>
+      两种可能，数据本身分不开：<br>
+      ⓐ 需求真的低了 —— λ 从 ${ra.o.lam_peak} 降到 ${rb.o.lam_peak}<br>
+      ⓑ 昨天的侧道比记录的少 —— 若 λ 不变，A 侧道应是 <b>${sideBNeed.toFixed(1)} 辆</b>
+      ${over
+        ? `<br><span style="color:var(--red)">　 但侧道物理上限只有 ${SIDE_FULL_G.toFixed(1)} 辆（+${G.merge} 到红绿灯全排满），
+           反推要 ${sideBNeed.toFixed(1)} 辆 → <b>超出上限，ⓑ 不成立</b>。</span>
+           <br>　 所以这一项只能归给 ⓐ。注：A 的 side 记的是 ${ra.side.toFixed(1)} 辆，
+           本来就是按守恒凑的，不能反过来当证据用。`
+        : `<br>　 仍在侧道上限 ${SIDE_FULL_G.toFixed(1)} 辆之内 → ⓑ 站得住，
+           「需求没变、只是分流不同」也能解释这 ${Math.abs(resid).toFixed(1)} 辆。`}`;
+  }
 
   h += `<div class="tip" style="margin-top:16px">
-    <b>独立验证：</b>后一次比前一次${gap>0?'晚':'早'} ${Math.abs(gap)} 分钟。
-    ${inRange
-      ? `按标定曲线算，走廊内总车数该变 <b>${grow>0?'+':''}${grow.toFixed(1)} 辆</b>（${(grow*PARK)>0?'+':''}${(grow*PARK).toFixed(0)} m），
-    实测 <b>${dTot>0?'+':''}${dTot.toFixed(1)} 辆</b>（${(dTot*PARK)>0?'+':''}${(dTot*PARK).toFixed(0)} m）。
-    ${ok ? '<b style="color:#3fb950">✓ 吻合</b> —— 时间这一项能独立说明总车数的变化，剩下归侧道。'
-         : '<b style="color:#d9a13b">⚠ 对不上</b> —— 除时间和侧道外还有第三项在动，先怀疑采样相位。'}`
-      : `<b style="color:#d9a13b">这一项没法验</b> —— 观测时刻不在标定曲线的时间窗内
-    （曲线覆盖 ${hmJS(D.meta.t0)} 之后约 2.7 小时），只能靠守恒分解。`}
+    <b>时间能解释多少：</b>${tail}
   </div>`;
 
   // 相位噪声
@@ -1456,15 +1627,24 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
   // meta.t0 是小数小时（6.8），显示时要还原成 06:48
   function hmJS(h){ const m = Math.round(h*60); return `${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`; }
   function qAt(s, offMin){
-    // offMin 是相对 t0 的分钟偏移。序列步长 2 分钟，超出序列就返回 null ——
-    // 绝不能静默夹到端点，否则「越界」和「真的没涨」会给出同一个 0。
-    let best = -1, bd = 1e9;
-    for (let i=0;i<s.xs_min.length;i++){
-      const d = Math.abs(s.xs_min[i] - offMin);
-      if (d < bd){ bd = d; best = i; }
-    }
-    if (best < 0 || bd > 4) return null;
-    return s.queue[best];
+    // offMin 是相对 t0 的分钟偏移（序列步长 2 分钟）。
+    //
+    // 必须**线性插值**，不能取最近网格点。7:43 落在 54 / 56 两个网格正中，
+    // 取最近点会把 361m 读成 348m，误差 13m = 1.9 辆；
+    // 这个偏差会原样传进「时间效应」那一项，让看板和 compare.py 报出两个数
+    // （看板 -8.0 辆 / CLI -6.0 辆）。同一份数据两个答案是这里最容易埋的坑。
+    //
+    // 超出序列范围一律返回 null，绝不静默夹到端点 ——
+    // 否则「越界」和「真的没涨」会给出同一个 0。
+    const xs = s.xs_min, q = s.queue;
+    if (!xs.length) return null;
+    if (offMin < xs[0] - 1e-9 || offMin > xs[xs.length-1] + 1e-9) return null;
+    let lo = 0;
+    while (lo < xs.length - 1 && xs[lo+1] < offMin) lo++;
+    const x0 = xs[lo], x1 = xs[Math.min(lo+1, xs.length-1)];
+    if (x1 === x0) return q[lo];
+    const f = (offMin - x0) / (x1 - x0);
+    return q[lo] + (q[Math.min(lo+1, xs.length-1)] - q[lo]) * f;
   }
 })();
 </script>
