@@ -151,7 +151,7 @@ def left_approach_export(p: Params) -> dict:
 
     它为什么不在 404m 那条队里
     --------------------------
-    左转车排在石牛路上（用户原话「这里的车左转上岛，几乎没有右转的车，
+    左转车排在环湖大道上（用户原话「这里的车左转上岛，几乎没有右转的车，
     单车道」），过灯后才并进 166m 走廊。所以它不进「灯南一列」那条队，
     但它**要占 166m 走廊的空间**，也**要占左转相位的能力** —— 这两笔都算进
     容量链了，只是从来没画在图上。
@@ -183,7 +183,7 @@ def left_approach_export(p: Params) -> dict:
     lam_left = p.lam_left(T_REF)
     cap_left = p.cap_left
     red = p.cycle - p.green_left
-    # 红灯期攒下的左转车：这就是石牛路上那条队的最小值，任何路口都有，不是拥堵
+    # 红灯期攒下的左转车：这就是环湖大道上那条队的最小值，任何路口都有，不是拥堵
     hold_n = lam_left * red / 3600
     return {
         "known": {"s": round(s_a, 1), "u": round(u_a, 1), "off_m": round(off_a, 1)},
@@ -423,7 +423,7 @@ def main(export: bool = True):
     print("\n" + BAR)
     print("二、容量链：旧版把直行能力高估了 59%，这才是旧结论错的原因")
     print(BAR)
-    print(f"""  信号配时（2026-12-02 实测，石牛路 / 科学岛路交口）
+    print(f"""  信号配时（2026-12-02 实测，环湖大道 / 科学岛路交口）
       南北直行      红灯 66s，绿灯 {p.green_nb:.0f}s
       东西左转北上   绿灯 {p.green_left:.0f}s
       周期 {p.cycle:.0f}s               绿信比 {p.green_ratio:.1%}
