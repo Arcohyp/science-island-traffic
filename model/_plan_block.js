@@ -25,37 +25,64 @@
     return null;
   };
 
-  /* 排队段两条车道按 7m 车头间距一格格摆满 404m。
-     从队尾 −404 起、两道交替往灯口排，正好 n_vis 辆 —— 和模型里那个
-     「115 辆压在这段」是同一个数，不是另算的。 */
+  /* 灯南的排队：**只有一列**，压在靠西那条车道上。
+     这一处以前是两道交替摆的（105 辆、每道 52 排、只铺到 −36m），
+     等价于假设「两条队一样长」—— 正是最早那个错。
+     真实观测是：主车道一列从 −404 一路排到 +166（81 辆），
+     而右边那条道（侧车道）灯南几乎是空的，正因为空，才有车想挤进去。
+     所以这里只画一列，另一条道留白 —— 留白本身就是这张图要说的事。
+
+     灯北那 166m 由 CARLINK 单独画（双车道、47 格），不在这里重复。 */
   const CARLIST = [];
-  for (let i = 0; i < g.n_vis; i++){
-    const k = Math.floor(i / 2);          // 第几排
-    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
-    const sc = g.tail + SP * (k + 0.5);
-    if (sc > -0.8) break;
+  const N_S = Math.round(-g.tail / SP);           // 灯南一列 = 404/7 ≈ 58 辆
+  const OFF_MAIN = -LANE_M / 2;                   // 靠西那条道
+  for (let i = 0; i < N_S; i++){
+    const sc = g.tail + SP * (i + 0.5);
+    if (sc > -0.4) break;
     const p = interp(T.main, sc), q = interp(T.main, sc + 1.2);
     if (!p || !q) continue;
-    const u1 = rot(p[0], p[1])[0] + off;
-    const u2 = rot(q[0], q[1])[0] + off;
+    const u1 = rot(p[0], p[1])[0] + OFF_MAIN;
+    const u2 = rot(q[0], q[1])[0] + OFF_MAIN;
     // 车身角度只跟 u 的变化有关，与缩放无关，算一次就够
     CARLIST.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
   }
 
-  /* 灯北 166m 双车道里压着的车（模型里叫「链路格」）。
-     这一段路面本身看不出堵 —— 绿灯亮着、车不动，全因为下游合流点只吃 1650。
-     按 7m 一摆在两条车道上，从灯口往北铺，条数由 SER.link 的当前值决定。 */
+  /* 灯北 166m 里压着的车（模型里叫「链路格」，共 47 格 = 2×166/7）。
+     这一段路面本身看不出堵 —— 绿灯亮着、车不动，全因为下游合流点吃不下。
+
+     **几何不是两条平行线走到底**，要按真实拓扑分两段摆：
+       0 → +80   主道双车道，红绿灯出来就分左右两条（偏移 ±LANE_M/2）
+       +80 → +166 主道一条（居中）+ 侧道（走 T.side 那条弧线）
+     所以 47 格 = 23（前段双车道）+ 24（后段主道 12 + 侧道 12）。
+
+     以前这里把 47 格全摆在 T.main 两侧，于是侧道那列被画在主道中间，
+     而真正凸向东边的弧线上是空的 —— 图和文字对不上。 */
   const CARLINK = [];
-  for (let i = 0; i < g.n_link; i++){
-    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
-    const sc = SP * (Math.floor(i / 2) + 0.5);
-    // 47 格 = 2 车道 × 23.5 排；末排紧贴合流点，不提前 break，
-    // 否则会给不出模型里的 47 这个数
-    const p = interp(T.main, Math.min(sc, g.merge - 0.5)), q2 = interp(T.main, Math.min(sc, g.merge - 0.5) + 1.2);
-    if (!p || !q2) continue;
-    const u1 = rot(p[0], p[1])[0] + off;
-    const u2 = rot(q2[0], q2[1])[0] + off;
+  const pushLink = (sc, u1, u2) => {
     CARLINK.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
+  };
+  const linkPt = (A, sc, off) => {
+    const p = interp(A, Math.min(sc, g.merge - 0.5));
+    const q = interp(A, Math.min(sc, g.merge - 0.5) + 1.2);
+    if (!p || !q) return null;
+    return [rot(p[0], p[1])[0] + off, rot(q[0], q[1])[0] + off];
+  };
+
+  // 前段 0→80：双车道
+  for (let k = 0; 7 * (Math.floor(k/2) + 0.5) < g.split; k++){
+    const off = (k % 2 ? 1 : -1) * LANE_M / 2;
+    const sc = SP * (Math.floor(k/2) + 0.5);
+    const pt = linkPt(T.main, sc, off);
+    if (pt) pushLink(sc, pt[0], pt[1]);
+  }
+  // 后段 80→166：主道居中 + 侧道走弧线，成对往北铺
+  const nB = Math.round((g.merge - g.split) / SP);   // 12 排
+  for (let k = 0; k < nB; k++){
+    const sc = g.split + SP * (k + 0.5);
+    const pm = linkPt(T.main, sc, 0);
+    if (pm) pushLink(sc, pm[0], pm[1]);
+    const ps = linkPt(T.side, Math.min(sc, g.merge - 0.5), 0);
+    if (ps) pushLink(sc, ps[0], ps[1]);
   }
 
   const REFS = [];
@@ -307,11 +334,11 @@
     sFrom: g.tail, sTo: g.merge, stub: 34,
     uFrom: -4.5, uTo: 27.5, y0: 66, cursor: true, ruler: true,
     nodes: [
-      { s:g.tail,  t:'排队末端', tag:'115 车', c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',   tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:g.tail,  t:'排队末端', tag:`${D.geometry.n_vis} 车`, c:'#e2574c', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',   tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
       { s:g.split, t:'分流点',   tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
       { s:g.gate,  t:'闸门',     tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',   tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+      { s:g.merge, t:'2 并 1',   tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
     ],
   });
 
@@ -323,22 +350,27 @@
     uFrom: -5.5, uTo: 28, y0: 58, cursor: false, ruler: false,
     nodes: [
       { s:-24,     t:'排队队尾方向', tag:'← 404m', c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',       tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:0,       t:'红绿灯',       tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
       { s:g.split, t:'分流点',       tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
       { s:g.gate,  t:'闸门不落杆',   tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',       tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+      { s:g.merge, t:'2 并 1',       tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
     ],
   });
 
   document.getElementById('planNote').innerHTML =
-    `两条车道各 ${LANE_M}m 宽、车 ${CAR_L}×${CAR_W}m，按 7m 车头间距一格格摆 —— ` +
-    `404m 正好压 ${D.geometry.n_vis} 辆，就是图上红色的那一片。` +
+    `两条车道各 ${LANE_M}m 宽、车 ${CAR_L}×${CAR_W}m，按 7m 车头间距一格格摆。<br>` +
+    `<b>灯南 404m 只有一列</b>（${N_S} 辆，靠西那条道），另一条道留空 —— ` +
+    `这是你实测到的样子，也正是「为什么有人想挤侧道」的原因。<br>` +
+    `灯北 166m 才是双车道：主道 + 侧道一起排到 +166，共 ${D.geometry.n_vis} 辆。` +
     `侧车道在 +80 分叉、向东凸出最多 15m 再收回，就是你圈的「这是个弯路」。`;
 
   /* --- 队尾游标：由「一天怎么堆起来」那一节的悬停驱动 --- */
   window.PLANTAIL = function(q){
     const qq = Math.max(0, Math.min(q, 660));
-    const nCars = Math.round(qq * 2 / SP);
+    // 只算**灯南这一列**。以前这里是 qq*2/SP，把两条道都算进去，
+    // 于是 404m 报 115 辆 —— 那个 ×2 是「两队一样长」的残留。
+    // 现在灯南就是一列，405m 报 58 辆，跟图上画的车数对得上。
+    const nCars = Math.round(Math.min(qq, -g.tail) / SP);
     REFS.forEach(r => {
       // 队列超过 −404 时几何就没了，裁切与游标一起夹在左边界，不在空白处画假车
       const cut = Math.max(r.xOf(-qq), r.padL);

@@ -90,8 +90,9 @@ try {
   if (!main.gCur) { console.log('✗ 概览图没有队尾游标组'); fail++; }
 
   // 单调性：队列越长，队尾越靠左（clip 左边界 x 越小），到 −404 后夹在左边界
+  // 438 是实测平滑峰值，454/520 故意越界，验「越过 −404 之后」的裁切与夹边
   let prev = Infinity, mono = true;
-  [0, 40, 120, 250, 404, 454, 520].forEach(q => {
+  [0, 40, 120, 250, 404, 438, 520].forEach(q => {
     const n = out.PLANTAIL(q);
     const x = +(main.rc.attrs.x || 0);
     const lx = main.gCur ? +main.gCur.children[0].attrs.x1 : NaN;
@@ -115,6 +116,24 @@ try {
     console.log(`${id.padEnd(8)} ${h.length ? h.length + ' 字符' : '★ 空'}`);
     if (!h.length) fail++;
   });
+
+  // 由 headline() 填的纯文本节点：以前这几处是硬编码（602m / 569m / 1978），
+  // 模型参数一改就自相矛盾。这里断言它们真的被填了、且不是占位符。
+  const textIds = ['kCapNb','kRatio','kMu','kLam','kLoss','kCross','noteMu','noteNb',
+                   'hdrLen','planLen','planLen2','capNote','plateauTip'];
+  const empties = textIds.filter(id => {
+    const n = store[id];
+    if (!n) return true;
+    // 有的节点用 textContent 填、有的（带 <b> 标红的段落）走 innerHTML —— 两种都算
+    const t = String(n.textContent || '').trim() || String(n.innerHTML || '').trim();
+    return !t || t === '—';
+  });
+  if (empties.length) { console.log('✗ 未填充: ' + empties.join(', ')); fail++; }
+  else console.log(`文本节点 ${textIds.length} 个全部已填充 ✓`);
+
+  // 链路总长必须等于几何算出来的值，防止又有人手写一个数
+  const hdr = store['hdrLen'] ? String(store['hdrLen'].textContent) : '';
+  if (hdr !== '570') { console.log(`✗ 页头链路总长 = "${hdr}"，应为 570`); fail++; }
 } catch (e) {
   console.log('✗ 运行时异常：' + e.message);
   console.log(e.stack.split('\n').slice(1, 4).join('\n'));

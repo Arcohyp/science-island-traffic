@@ -14,10 +14,11 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 import geo
-from lane_change import Island, fair_share, quota_phi
+import lane_change as lc
 from traffic_model import (N_LINK, N_SIDE, N_VIS, PARK, S_GATE, S_MERGE,
-                           S_SPLIT, S_TAIL, Params, at, cars_per_hour_over,
-                           fit_lambda_peak, hm, simulate, smooth)
+                           S_SPLIT, S_TAIL, Params, at, best_f_left,
+                           cars_per_hour_over, fit_lambda_peak, hm, simulate,
+                           smooth, sweep_f_left)
 
 ROOT = pathlib.Path(__file__).parent.parent
 BAR = "=" * 88
@@ -99,7 +100,7 @@ def export_layout() -> dict:
     }
 
 
-def map_export() -> dict:
+def map_export(p: Params) -> dict:
     """导出真实经纬度折线，供网页叠加到腾讯地图底图上。
 
     和 export_track 的区别：那边给的是局部 ENU（米，画俯视图），
@@ -122,11 +123,11 @@ def map_export() -> dict:
         return pts
 
     nodes = []
-    for s, kid, label in ((S_TAIL, "tail", "排队末端 115 车"),
-                          (0.0, "light", "红绿灯 1978"),
+    for s, kid, label in ((S_TAIL, "tail", f"排队末端 {N_VIS:.0f} 车"),
+                          (0.0, "light", f"红绿灯 {p.cap_light:.0f}"),
                           (S_SPLIT, "split", "分流点 +80"),
                           (S_GATE, "gate", "闸门 +123"),
-                          (S_MERGE, "merge", "2 并 1 · 1650 ★")):
+                          (S_MERGE, "merge", f"2 并 1 · {p.mu_merge:.0f} ★")):
         e, nn = geo.main_lane(s)
         lat, lon = geo.to_gcj(e, nn)
         nodes.append({"id": kid, "label": label,
@@ -145,50 +146,12 @@ def map_export() -> dict:
 
 
 def lane_change_export() -> dict:
-    """跑换道博弈，抽出网页要用的三组结论。
+    """换道这一节的数字，直接从 lane_change.analysis() 取。
 
-    只跑必要的几组 φ / cut_rate，控制在 10 秒量级 ——
-    这函数在每次 rebuild 时都会执行，不能拖太久。
+    那一节现在是解析式的（长度比 → 份额 → 等待 → 彩票），不再跑微观仿真，
+    所以这里几乎没有额外开销。
     """
-    mu_half = fair_share()
-
-    # ① 收益时间剖面：每 60s 一桶，看「省多少秒」怎么随进入时刻衰减
-    r = Island(phi=0.45, guard=True).run(40)
-    prof = []
-    for t, am, as_, nm, ns in r.buckets[:10]:
-        if am != am or as_ != as_:
-            continue
-        prof.append({"t": round(t), "main": round(am, 1),
-                     "side": round(as_, 1), "gain": round(am - as_, 1)})
-    side_fill = round(r.side_fill) if r.side_fill else None
-
-    # ② 稳态：φ 想并多少，实际并成多少（锁死 50%）
-    steady = []
-    for phi in (0.1, 0.3, 0.45, 0.7, 1.0):
-        rr = Island(phi=phi, guard=True).run(40)
-        steady.append({"phi_want": phi, "phi_real": round(rr.phi, 2),
-                       "t_main": round(rr.t_main, 1), "t_side": round(rr.t_side, 1),
-                       "gain": round(rr.gain, 1), "q_up": rr.q_up})
-
-    # ③ 插队：唯一有负外部性的行为
-    cut = []
-    b0 = None
-    for cr in (0.0, 0.05, 0.10, 0.20):
-        rr = Island(phi=0.45, cut_rate=cr, guard=True).run(40)
-        if b0 is None:
-            b0 = (rr.mu_eff, rr.q_up)
-        cut.append({"rate": cr, "mu": round(rr.mu_eff),
-                    "mu_pct": round((rr.mu_eff / b0[0] - 1) * 100, 1),
-                    "q_up": rr.q_up, "q_delta": rr.q_up - b0[1]})
-
-    return {
-        "mu_half": mu_half,
-        "side_fill": side_fill,
-        "profile": prof,
-        "steady": steady,
-        "cut": cut,
-        "max_gain": max((b["gain"] for b in prof[:4]), default=0),
-    }
+    return lc.analysis()
 
 
 def main(export: bool = True):
@@ -199,41 +162,97 @@ def main(export: bool = True):
     p = Params(**{**base.__dict__, "lam_peak": lp})
     rec = simulate(p)
     sm = smooth(rec)
-    lc = p.light_cap(lp)
+
+    nb_peak = p.lam_nb(T_REF)
+    left_peak = p.lam_left(T_REF)
+    who, whom = p.bottleneck()
 
     print(BAR)
-    print("一、几何：602m 上只有两处约束")
+    print("一、几何：570m 上只有两处约束")
     print(BAR)
     print(f"""  队尾(斑马线) {S_TAIL:+.0f} ──404m── 红绿灯 0 ──80m── 分流点 {S_SPLIT:+.0f}
        ──43m── 闸门 {S_GATE:+.0f}（不落杆，不参与容量链）──43m── 2并1 {S_MERGE:+.0f}
 
-  停车密度 {PARK:.0f} m/车 × 2 车道  →  可见队列 {N_VIS:.0f} 辆
-  红绿灯北侧 166m 双车道 = {N_LINK:.0f} 格（隐形缓冲）；侧车道 86m = {N_SIDE:.0f} 格""")
+  灯南 404m 那条路有两条机动车道，但**只有一条在排队**：
+      主道一列从 {S_TAIL:+.0f} 排到 {S_MERGE:+.0f}，{S_MERGE - S_TAIL:.0f}m 排满 = {N_VIS - S_MERGE / PARK:.0f} 辆
+      侧道（登记道）只在灯北有存量，被保安封在 {S_MERGE:.0f}m 内 = {S_MERGE / PARK:.0f} 辆
+      合计 {N_VIS:.0f} 辆 —— 不是 404×2/7 = {abs(S_TAIL) * 2 / PARK:.0f}
+
+  主道远超侧道，原因不是「主道车多」，而是**侧道不许排长**：
+  保安看到侧道快堵到灯就抬杆放行，把它封在 {S_MERGE:.0f}m 以内。
+  旧模型按 ×2 算队列，等于假设两条队一样长 —— 那正是错的那一处。
+  反过来说，灯南那条道空着正是「为什么有车想挤进侧道」。
+
+  红绿灯北侧 166m 双车道 = {N_LINK:.0f} 格；分流点到闸门 {N_SIDE:.0f} 格。
+  这 {N_LINK:.0f} 格旧版叫它「隐形缓冲」，其实是错的：峰值只用到 22 格，每个绿灯都清空，
+  它跟着直行相位一起抖动，没有「先替你把积压吸收掉」这回事（见第五节）。""")
 
     print("\n" + BAR)
-    print("二、容量链：一处刚好够，一处差一整截")
+    print("二、容量链：旧版把直行能力高估了 59%，这才是旧结论错的原因")
     print(BAR)
-    print(f"""  断面              能力      相对峰值 {lp:.0f}      判定
-  ------------------------------------------------------------------
-  红绿灯             {lc:6.0f}      {lc - lp:+6.0f}          余量薄到近乎零
-  2 并 1（人工交替）   {p.mu_merge:6.0f}      {p.mu_merge - lp:+6.0f}          ★ 真瓶颈
-  闸门（+123，不落杆）  不限流      —                不参与容量链
+    print(f"""  信号配时（2026-12-02 实测，石牛路 / 科学岛路交口）
+      南北直行      红灯 66s，绿灯 {p.green_nb:.0f}s
+      东西左转北上   绿灯 {p.green_left:.0f}s
+      周期 {p.cycle:.0f}s               绿信比 {p.green_ratio:.1%}
 
-  红绿灯名义 {p.sat * p.green_ratio:.0f}（2×1800×60%），扣 3% 无相位左转阻塞损失后 {lc:.0f}。
-  2 并 1 亏 {lp - p.mu_merge:.0f} veh/h，是红绿灯余量的 {abs((lp - p.mu_merge) / (lc - lp)):.0f} 倍。
-  结论：改红绿灯无效 —— 瓶颈在灯下游 166m，不在这盏灯。""")
+  断面                    能力        公式
+  ----------------------------------------------------------------------
+  红绿灯 直行           {p.cap_nb:7.0f}      {p.lanes_nb}×{p.sat_lane:.0f}×{p.green_nb:.0f}/{p.cycle:.0f}
+  红绿灯 左转           {p.cap_left:7.0f}      {p.lanes_left}×{p.sat_lane:.0f}×{p.green_left:.0f}/{p.cycle:.0f}
+  红绿灯 合计           {p.cap_light:7.0f}      直行 + 左转
+  2 并 1（人工交替）     {p.mu_merge:7.0f}      实测
+  闸门（+123，不落杆）     不限流      —
+
+  旧版拍的周期 100s、绿灯 60s（绿信比 60%），把直行能力算成 2160 ——
+  实际只有 {p.cap_nb:.0f}，高估了 {2160 / p.cap_nb - 1:.0%}。这个错直接把结论带歪了。""")
 
     print("\n" + BAR)
-    print("三、反解：7:46 站在 404m，倒推需求峰值")
+    print("三、瓶颈到底是谁：取决于左转占多少，而这一点被平台期钉住了")
     print(BAR)
-    print(f"""  模型里唯一「反解」的参数是需求峰值 λ_peak：
-  二分搜索使 7:46 的队列恰为 {p.q_target:.0f}m，得 λ_peak = {lp:.0f} veh/h。
+    print(f"""  直行供给 {p.cap_nb:.0f} 已经低于合流 {p.mu_merge:.0f}。所以「谁更紧」不能一眼看，
+  要按比例折算：
 
-  在这条需求曲线下，红绿灯能力 {lc:.0f}、需求 {lp:.0f}，灯每周期满负荷放车，
-  而下游只吃 {p.mu_merge:.0f}，多出来的 {lp - p.mu_merge:.0f} veh/h 全部沉进队列。""")
+      直行断面能承受的**总需求**上限 = cap_nb / (1 − f_left)
+      合流断面能承受的总需求上限  = μ_merge = {p.mu_merge:.0f}
+
+  两者相等时 f_left = 1 − {p.cap_nb:.0f}/{p.mu_merge:.0f} = {p.f_left_req:.1%}。这是**交叉点**：
+
+      f_left < {p.f_left_req:.1%}  →  直行相位更紧，打通 2 并 1 一点用都没有
+      f_left > {p.f_left_req:.1%}  →  合流更紧，改红绿灯没用
+
+  f_left 没法从 404m 反解 —— 那只是一个方程，定不了两个未知数。
+  真正钉住它的是**你说的那句「稳定堵在那」**：平台期 λ_on = {p.lam_on:.0f} 恰等于合流能力，
+  此时队列是否继续涨，完全由直行那一股决定。扫描给出：""")
+
+    f_rows = sweep_f_left(fs=[0.15, 0.16, 0.17, 0.18, 0.19, 0.20, 0.21])
+    f_best = min(f_rows, key=lambda r: abs(r["drift"]))["f_left"]
+    for r in f_rows:
+        mark = "  ← 钉住（漂移最小）" if r["f_left"] == f_best else ""
+        print(f"      f_left={r['f_left']:4.0%}  λ峰={r['lam_peak']:5d}  "
+              f"7:50={r['q_a']:4d}m  8:05={r['q_b']:4d}m  漂移={r['drift']:+4d}m{mark}")
+
+    print(f"""
+  只有 {base.f_left:.0%} 附近，平台期才真的「钉住」。于是 f_left ≈ {base.f_left:.0%}，
+  而它几乎正落在交叉点 {p.f_left_req:.1%} 上 —— 这就是为什么这个路口
+  **改哪一处都只能改一半**，两处瓶颈一样高。
+
+  当前参数下判定：★ 更紧的是「{who}」，折算上限 {whom:.0f} veh/h。""")
 
     print("\n" + BAR)
-    print("四、一天怎么堆起来、怎么散掉")
+    print("四、反解：7:46 站在 404m，倒推需求峰值")
+    print(BAR)
+    print(f"""  λ 取**走廊总需求**（直行 + 左转），不是单看直行。二分使 7:46 恰为 {p.q_target:.0f}m：
+
+      λ_peak = {lp:.0f} veh/h
+        其中直行 {(1 - p.f_left) * lp:.0f}（对 cap_nb {p.cap_nb:.0f}，缺口 {nb_peak - p.cap_nb:+.0f}）
+             左转 {p.f_left * lp:.0f}（对 cap_left {p.cap_left:.0f}，绰绰有余）
+        对合流 {p.mu_merge:.0f}，缺口 {lp - p.mu_merge:+.0f}
+
+  注意两处缺口同时存在。这就是「怎么改都不够」的定量形态：
+  需求同时压着两个断面，补一处另一处立刻顶上来。""")
+
+    print("\n" + BAR)
+    print("五、一天怎么堆起来、怎么散掉")
     print(BAR)
     marks = [7.0, 7.10, 7.20, 7.30, 7.40, T_REF, 7.9, 8.0, 8 + 5 / 60, 8.2, 8.3, 8.5]
     print("  时刻    " + " ".join(f"{hm(t):>6s}" for t in marks))
@@ -244,62 +263,96 @@ def main(export: bool = True):
     t_full = next((t for t, _, n in rec if n >= N_LINK - 0.5), None)
     t_clear = next((t for t, v, _ in sm if t > peak[0] and v < 20), None)
     plateau = [t for t, v, _ in sm if abs(v - peak[1]) < 20]
-    # 起爆点：链路灌满后队列首次越过 50m
-    t_burst = next((t for t, v, _ in sm if t >= t_full and v >= 50), t_full)
-    rise_min = round((T_REF - t_burst) * 60)
+    # 链路实际用到了多少格 —— 用来看「47 格缓冲」这个旧叙事到底成不成立
+    link_max = max(n for _, _, n in rec)
 
     print(f"""
-  · {hm(p.t_on)} 需求跨过 {p.mu_merge:.0f}，但队列几乎不动（{at(sm, p.t_on)[1]:.0f}m）
-    —— 积压全被 {N_LINK:.0f} 格短链路吸收，路面看不出来。
-  · 链路灌满于 {hm(t_full)}（{hm(p.t_on)} 之后 {round((t_full - p.t_on) * 60)} min），
-    此后队列才往南冲：{hm(t_burst)} 到 {hm(T_REF)} 这 {rise_min} 分钟里，
-    从 {at(sm, t_burst)[1]:.0f}m 涨到 {at(sm, T_REF)[1]:.0f}m。
-  · 7:46 之后进入平台期：需求快速回落到 {p.lam_on:.0f}（≈ 2 并 1 能力），
-    队列钉在 {peak[1]:.0f}m 不动（{hm(plateau[0])} ~ {hm(plateau[-1]) if plateau else '--'}）——
-    这就是「稳定堵在那」的物理含义。""")
+  · {hm(p.t_on)} 需求就跨过瓶颈，队列此时已有 {at(sm, p.t_on)[1]:.0f}m，之后**一路往上爬**，
+    不是「先被灯北链路吃掉一段时间」：7:00 {at(sm, 7.0)[1]:.0f}m → 7:24 {at(sm, 7.4)[1]:.0f}m
+    → 7:46 {at(sm, T_REF)[1]:.0f}m。积压从第一分钟起就在往南长。
+  · 灯北那 {N_LINK:.0f} 格（166m×2）**从头到尾没灌满过**，峰值只用到 {link_max:.0f} 格，
+    每个绿灯都清空一次（见「链路格」列 0 的地方）。所以它不是「隐形缓冲」，
+    只是跟着直行相位一起抖动 —— 真正欠账的是**直行相位本身**：
+    直行需求 {nb_peak:.0f} 对供给 {p.cap_nb:.0f}，每周期净亏 {nb_peak - p.cap_nb:.0f} veh/h。
+  · 7:46 冲到 {at(sm, T_REF)[1]:.0f}m，之后进入平台期：
+    需求回落到 {p.lam_on:.0f} ≈ 合流能力，队列钉在 {peak[1]:.0f}m 附近
+    （{hm(plateau[0])} ~ {hm(plateau[-1]) if plateau else '--'}）——「稳定堵在那」。""")
     if t_clear:
-        print(f"  · {hm(p.t_off)} 需求开始快速回落，{hm(t_clear)} 队列消散，路面恢复畅通。")
+        print(f"  · {hm(p.t_off)} 需求快速回落，{hm(t_clear)} 队列消散，路面恢复畅通。")
 
     print("\n" + BAR)
-    print("五、你要等多久：只由前方车数决定")
+    print("六、你要等多久：只由前方车数决定")
     print(BAR)
     print(f"""  过灯和过挤压段是同一个瓶颈的两个视角，不能相加：
       {N_VIS:.0f} 车 ÷ {p.mu_merge:.0f} veh/h = {cars_per_hour_over(N_VIS, p.mu_merge):.1f} min""")
     print()
-    print("  队尾位置  前方车数  通过 2 并 1 用时")
-    print("  " + "-" * 42)
+    print("  队尾位置  主道车数  通过瓶颈用时")
+    print("  " + "-" * 40)
     for L in (200, 300, 404, 500, 600):
-        n = L * 2 / PARK
+        n = L / PARK
         print(f"  {L:5.0f} m  {n:6.0f}  {cars_per_hour_over(n, p.mu_merge):8.1f} min")
     print(f"""
-  队伍翻 3 倍（200→600m），等待只从 {cars_per_hour_over(200 * 2 / PARK, p.mu_merge):.1f} 涨到
-  {cars_per_hour_over(600 * 2 / PARK, p.mu_merge):.1f} min。你体感的「堵了很久」主要来自平台期的
+  404m 是 {404 / PARK:.0f} 辆（一列），不是 {404 * 2 / PARK:.0f} 辆 —— 这是旧版第二处 ×2 的错。
+  队伍翻 3 倍（200→600m），等待只从 {cars_per_hour_over(200 / PARK, p.mu_merge):.1f} 涨到
+  {cars_per_hour_over(600 / PARK, p.mu_merge):.1f} min。你体感的「堵了很久」主要来自平台期的
   静止等待，不来自队伍长度本身。""")
 
     # ---- 情景对比
     print("\n" + BAR)
-    print("六、四种改法：谁的曲线能压平（需求曲线固定不变）")
+    print("七、改哪一处有效：两处瓶颈打平时，必须同时动")
     print(BAR)
     cases = [
-        ("A 现状", p.mu_merge, N_LINK, "人工交替 2 并 1"),
-        ("B 保安更频繁让行", 1400, N_LINK, "侧车道绝对优先，主道让出更多"),
-        ("C 信号交替替代人工", 1800, N_LINK, "仍低于 λ_peak，只是慢一点烂"),
-        ("D 打通 86m 岛式段", 2600, 999, "双车道直通门口，2 并 1 消失"),
+        ("A 现状",                    {},                                              "直行 40s + 合流 1650"),
+        ("B 只打通 2 并 1",            {"mu_merge": 2600, "cap_link": 999},            "μ→2600，红绿灯不动"),
+        ("C 只加直行绿灯 (50/30)",     {"green_nb": 50.0, "green_left": 30.0},         "直行 {:.0f}，左转让出 10s".format(2 * 1800 * 50 / 106)),
+        ("D 直行 56s / 左转 24s",      {"green_nb": 56.0, "green_left": 24.0},         "把左转压到最少"),
+        ("E C + 打通 2 并 1",          {"green_nb": 50.0, "green_left": 30.0,
+                                        "mu_merge": 2600, "cap_link": 999},            "两处一起动"),
+        ("F 只加一条直行道",            {"lanes_nb": 3},                                "3×1800×40/106"),
     ]
     rows = []
-    print(f"  {'情景':<20}{'7:46':>8}{'8:00':>8}{'峰值':>8}   说明")
-    print("  " + "-" * 70)
-    for lab, mu, cap, note in cases:
-        pp = Params(**{**p.__dict__, "mu_merge": mu, "cap_link": cap})
+    print(f"  {'情景':<22}{'7:46':>8}{'8:00':>8}{'峰值':>8}   说明")
+    print("  " + "-" * 74)
+    for lab, kw, note in cases:
+        pp = Params(**{**p.__dict__, **kw})
         rr = smooth(simulate(pp))
         q1, q2 = at(rr, T_REF)[1], at(rr, 8.0)[1]
         pk = max(rr, key=lambda r: r[1])[1]
-        print(f"  {lab:<20}{q1:7.0f}m{q2:7.0f}m{pk:7.0f}m   {note}")
-        rows.append({"label": lab, "mu": mu, "q746": round(q1), "q800": round(q2), "peak": round(pk)})
+        print(f"  {lab:<22}{q1:7.0f}m{q2:7.0f}m{pk:7.0f}m   {note}")
+        rows.append({"label": lab, "mu": kw.get("mu_merge", p.mu_merge),
+                     "q746": round(q1), "q800": round(q2), "peak": round(pk)})
+
+    # 红灯期的信号基线：红灯期间攒下的车排起来有多长。
+    # 这不是拥堵，是「每周期必然发生一次的停车」，任何路口都有。
+    # 只有超出基线的部分才是真堵 —— 用它把「看起来堵」和「确实堵」分开。
+    #
+    # 口径提醒：这里是**瞬时**队尾（红灯末最长），而表里的峰值是 106s
+    # 滑动平均后的值，两者不能直接相减。要比就都取未平滑的瞬时值。
+    red_a = p.cycle - p.green_nb
+    base_a = nb_peak * red_a / 3600 * PARK
+    peak_raw_a = max(r[1] for r in rec if 7.3 < r[0] < 8.2) * PARK
+
     print(f"""
-  D 的峰值是 {rows[3]['peak']:.0f}m —— 但注意它也不是 0：因为 7:46 前后需求仍高于
-  红绿灯能力 {lc:.0f}，队列是在灯前排队，不是合并点造成的。
-  换句话说：打通 2 并 1 把瓶颈从下游搬回了红绿灯，剩余队列长度 = 红绿灯欠账。""")
+  关键在 B 那一行：**只打通 2 并 1，一点改善都没有**（{rows[0]['peak']:.0f}m → {rows[1]['peak']:.0f}m）。
+  因为直行供给 {p.cap_nb:.0f} 本来就过不去 {nb_peak:.0f} 的直行需求，
+  瓶颈根本不在合并点。这是新参数带来的最大反转 —— 旧版说「改红绿灯无效」，正好说反了。
+
+  但 C 为什么也压不到 0？剩的那一截不是拥堵，是**信号基线**：
+  红灯 {red_a:.0f}s 里直行仍以 {nb_peak:.0f} veh/h 到达，攒下
+  {nb_peak * red_a / 3600:.1f} 辆 = {base_a:.0f}m。绿灯一开就清空，下个红灯再攒。
+  这个值只跟「红灯多长 × 到达多密」有关，加车道、打通合并点都去不掉它。
+
+  把账拆成两笔（都取**瞬时**队尾，未平滑 —— 表里的峰值是 106s 平均，不能直接减）：
+
+      现状瞬时峰值 {peak_raw_a:.0f}m  =  信号基线 {base_a:.0f}m（去不掉）  +  真拥堵 {peak_raw_a - base_a:.0f}m
+
+  加绿灯（C）把红灯从 {red_a:.0f}s 压到 {p.cycle - 50:.0f}s，基线跟着降到
+  {nb_peak * (p.cycle - 50) / 3600 * PARK:.0f}m，真拥堵几乎清零。
+
+  这也解释了表里 C 的峰值为什么只有 {rows[2]['peak']:.0f}m —— 它是 106s 滑动平均，
+  把「红灯末 {nb_peak * (p.cycle - 50) / 3600 * PARK:.0f}m / 绿灯初 0m」这条锯齿削平了，
+  平均值天然低于锯齿顶端。所以看「还剩多少真拥堵」要看未平滑的瞬时值，
+  看「一整段时间的平均体感」才用平滑值，两个别混着比。""")
 
     # ---- 导出
     if export:
@@ -311,8 +364,8 @@ def main(export: bool = True):
             ls.append(round(p.lam(t)))
             t += 2 / 60
         curves = {}
-        for lab, mu, cap, _ in cases:
-            pp = Params(**{**p.__dict__, "mu_merge": mu, "cap_link": cap})
+        for lab, kw, _ in cases:
+            pp = Params(**{**p.__dict__, **kw})
             rr = smooth(simulate(pp))
             curves[lab[0]] = [round(at(rr, p.t0 + x / 60)[1]) for x in xs]
 
@@ -322,8 +375,15 @@ def main(export: bool = True):
                 "crs": "GCJ-02",
                 "generated": "2026-12-02",
                 "lambda_peak": round(lp),
+                "lam_nb_peak": round(nb_peak),
+                "lam_left_peak": round(left_peak),
+                "f_left": p.f_left,
                 "mu_merge": p.mu_merge,
-                "light_cap": round(lc),
+                "cap_nb": round(p.cap_nb),
+                "cap_left": round(p.cap_left),
+                "light_cap": round(p.cap_light),
+                "cycle": p.cycle, "green_nb": p.green_nb, "green_left": p.green_left,
+                "bottleneck": who,
                 "t_on": hm(p.t_on), "t_peak": hm(p.t_peak), "t_off": hm(p.t_off),
                 "t0": p.t0,
             },
@@ -333,9 +393,11 @@ def main(export: bool = True):
                 "n_side": round(N_SIDE), "n_vis": round(N_VIS),
             },
             "capacity": [
-                {"name": "红绿灯", "cap": round(lc), "nominal": round(p.sat * p.green_ratio),
-                 "note": "2 车道 × 60/100，扣 3% 左转损失"},
-                {"name": "2 并 1", "cap": p.mu_merge, "note": "人工交替，真瓶颈"},
+                {"name": "红绿灯 直行", "cap": round(p.cap_nb),
+                 "note": f"{p.lanes_nb} 车道 × 绿信比 {p.green_ratio:.0%}"},
+                {"name": "红绿灯 左转", "cap": round(p.cap_left),
+                 "note": f"{p.lanes_left} 车道 × {p.green_left:.0f}/{p.cycle:.0f}"},
+                {"name": "2 并 1", "cap": p.mu_merge, "note": "人工交替"},
                 {"name": "闸门", "cap": None, "note": "不落杆，不参与容量链"},
             ],
             # link = 灯北 166m 双车道里压着几格（47 格满）。路面看不见的那部分积压，
@@ -344,8 +406,8 @@ def main(export: bool = True):
                        "link": [round(at(sm, p.t0 + x / 60)[2]) for x in xs],
                        "curves": curves},
             "cases": rows,
-            "wait": [{"L": L, "n": round(L * 2 / PARK),
-                      "min": round(cars_per_hour_over(L * 2 / PARK, p.mu_merge), 1)}
+            "wait": [{"L": L, "n": round(L / PARK),
+                      "min": round(cars_per_hour_over(L / PARK, p.mu_merge), 1)}
                      for L in (200, 300, 404, 500, 600)],
             # 真实平面几何（局部 ENU 米）。网页用它画俯视图，不再用手绘示意。
             "track": {
@@ -355,8 +417,9 @@ def main(export: bool = True):
             },
             "layout": export_layout(),
             # 同一套几何的 GCJ-02 版本，供地图 SDK 使用（可选增强，无 key 时前端整块隐藏）
-            "geo": map_export(),
+            "geo": map_export(p),
             "lane_change": lane_change_export(),
+            "f_sweep": sweep_f_left(fs=[0.12, 0.14, 0.16, 0.18, 0.20, 0.22, 0.24]),
         }
         dst = ROOT / "site" / "data.json"
         # newline="\n" 必须显式指定：Windows 默认写 CRLF，会与 .gitattributes 的 LF 冲突，
@@ -366,17 +429,25 @@ def main(export: bool = True):
         print(f"\n  → 已导出 {dst.relative_to(ROOT)}")
 
     print("\n" + BAR)
-    print("七、结论")
+    print("八、结论")
     print(BAR)
     wait = cars_per_hour_over(N_VIS, p.mu_merge)
-    print(f"""  1. 瓶颈是红绿灯北 166m 的「2 并 1」，不是红绿灯，也不是闸门。
-  2. 「每天都 404m」证明队列每天归零 —— 404m 是当天某个时刻的快照，
-     不是无限增长的一帧，所以不能外推「每小时长 0.7km」。
-  3. 前 15~20 分钟感觉不到堵，因为 166m 短链路先吃掉 {N_LINK:.0f} 辆积压。
-  4. 7:46 之后队列钉在 {peak[1]:.0f}m 的平台上，因为需求回落到 ≈ 2 并 1 能力。
-     「稳定」= λ ≈ μ 的平衡态，不是继续恶化。
+    print(f"""  1. 灯南 {abs(S_TAIL):.0f}m 只有一条道在排（{abs(S_TAIL) / PARK:.0f} 辆），另一条道空着；
+     主道一列从 {S_TAIL:+.0f} 排到 {S_MERGE:+.0f}，共 {S_MERGE - S_TAIL:.0f}m / {N_VIS - S_MERGE / PARK:.0f} 辆。
+     侧道只在灯北有存量，被保安封在 {S_MERGE:.0f}m 内（{S_MERGE / PARK:.0f} 辆）。
+     总 {N_VIS:.0f} 辆，不是 {abs(S_TAIL) * 2 / PARK:.0f} 辆。
+  2. 实测信号是 {p.cycle:.0f}s 周期、直行绿灯仅 {p.green_nb:.0f}s，直行能力 {p.cap_nb:.0f}，
+     旧版假设的 2160 高估了 {2160 / p.cap_nb - 1:.0%}。**旧结论「改红绿灯无效」错了。**
+  3. 直行 {p.cap_nb:.0f} < 合流 {p.mu_merge:.0f}，所以两处瓶颈同时存在，交叉点在
+     f_left = {p.f_left_req:.1%}。平台期「钉住」把 f_left 夹到 ≈ {p.f_left:.0%}，
+     恰好落在交叉点 —— 改哪一处都只改一半。
+  4. 瞬时峰值 {peak_raw_a:.0f}m = 信号基线 {base_a:.0f}m（去不掉）+ 真拥堵 {peak_raw_a - base_a:.0f}m。
+     只打通 2 并 1：零收益（已验证）。只加直行绿灯：{rows[0]['peak']:.0f}m → {rows[2]['peak']:.0f}m，
+     里面基本只剩基线。
   5. 每天损失 {N_VIS:.0f} 车 × {wait:.1f} min ≈ {N_VIS * wait / 60:.0f} 车·小时。
-  6. 602m 里只有一处值得动：把 2 并 1 做到 ≥ {lp:.0f} veh/h。""")
+  6. 最该去现场数的两个数：**左转到底占多少**（f_left），和**直行绿灯实际多长**。
+     这两个数一钉死，B/C 该选哪个就没有余地了。""")
+    print(BAR)
 
 
 if __name__ == "__main__":

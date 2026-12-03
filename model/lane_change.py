@@ -1,404 +1,414 @@
 # -*- coding: utf-8 -*-
-"""换道博弈：主车道的车并到侧车道，到底划不划算。
+"""换道博弈：插到侧车道赌一把，到底值不值。
 
-背景
-----
-+80 分流点把双车道分成「主车道」与「侧车道」，+166 再 2 并 1。
-侧车道只有 86m ≈ 12 格 —— 它结构上装不下一条长队。
-没耐心的司机在接近分流点时并过去，赌它更快。
+结构（按现场实测修正）
+----------------------
+一条走廊，两列车，从 -404 一路并行到 +166。
 
-**关键是别把它建成两条独立队列。** 分流点之前只有一条路，
-车是在抵达 +80 那一刻才选道的。所以模型是：
-    一条上游长队  →  在 +80 分岔  →  两条 12 格走廊  →  在 +166 交替合流
+    -404 队尾 ──── 0 红绿灯 ──── +80 分流点 ── +123 闸门 ── +166 合并
+     主道 单列 58 辆            主道 24 格            合流 1650
+     侧道 空跑，可换道          侧道 24 辆，保安封顶
 
-这一节回答四个问题：
-    1. 并过去真的更快吗？            → 个体收益
-    2. 既然更快，为什么不是所有人都并？ → 配额约束
-    3. 队尾位置会因此改变吗？        → 零和性
-    4. 强行插入的代价谁承担？        → 负外部性
+两条硬约束，整个模型都由它们推出来：
 
-模型类型
-----
-  · 元胞自动机（NaSch 型）：一辆车一格，按跟驰规则前进 —— 负责物理占用
-  · 双队列 JSQ：到达分流点时看哪条短就排哪条 —— 负责策略
-  · Wardrop 用户均衡：没人能靠换道更快时停手 —— 这是判据，不是算法
+  ① 换道只在 s < 0 发生。过灯后车道锁死，只能走到 +166。
+  ② +166 是双车道并单车道，人工放行，总能力 1650 veh/h。
+
+由 ① 和 ② 立刻得到一个反直觉的结论：**走侧道本身不产生任何收益。**
+它和主道一样要过 +166 那个口子，还要多付一次 404m 的空跑。
+唯一的收益来源是 —— 在南段找到主道车流的间隙，插回去，跳过前面那一截。
+
+    插得回去 = 赚；插不回去 = 净亏一次空跑。
+
+所以这一节算的不是「哪条队快」，而是一张彩票：
+    中奖  → 省下前面那一截的排队时间
+    没中  → 罚掉一次空跑
+
+上一版错在把两条道当成两条等长的独立队列（各 12 格），
+于是「份额」变成了容量分配问题，锁死在 1:1。真实情况是：
+主道 570m 排满、侧道 166m 封顶，份额只能由长度比决定（≈23%）。
 """
 from __future__ import annotations
 
+import math
+import random
 from dataclasses import dataclass, field
 
-CELL = 7.0          # 一格 = 一个车位 (m)
-N_CELL = 12         # 侧车道 86m ≈ 12 格；主车道同段也是 12 格
-S_SPLIT = 80.0
-S_MERGE = 166.0
-MU_MERGE = 1650.0   # 2 并 1 总能力 (veh/h)
-LIGHT_CAP = 1978.0  # 红绿灯能力 = 流向分流段的输入 (veh/h)
+# ---------------------------------------------------------------- 几何与能力
+CELL = 7.0            # 一格 = 一个车位 (m)
+S_TAIL = -404.0       # 队尾（主车道）
+S_LIGHT = 0.0         # 红绿灯：换道分界线
+S_SPLIT = 80.0        # 分流点
+S_GATE = 123.0        # 闸门，左右两道都抬杆
+S_MERGE = 166.0       # 双车道并单车道
+L_ZONE = S_LIGHT - S_TAIL          # 404m 可换道段
+L_SIDE_Q = S_MERGE - S_LIGHT       # 166m 侧道封顶长度
+
+MU = 1650.0           # +166 合并总能力 (veh/h)
+V_FREE = 35.0 / 3.6   # 侧道空跑速度 (m/s)，35 km/h，有非机动车干扰
+T_RUN = L_ZONE / V_FREE            # 空跑 404m 的时间 (s)
+
+# 观测：主道一直排到 -404，侧道封在红绿灯
+N_MAIN = (S_MERGE - S_TAIL) / CELL   # 570m = 81 辆
+N_SIDE = L_SIDE_Q / CELL             # 166m = 24 辆
+N_TOT = N_MAIN + N_SIDE
 
 
-@dataclass
-class Car:
-    cid: int
-    t_in: float       # 抵达分流点 (+80)、开始选道的时刻
-    lane: str = ""    # 'main' | 'side'
-    t_exit: float = -1.0
+def share(n_main: float = N_MAIN, n_side: float = N_SIDE) -> float:
+    """侧道拿到的合流份额。
 
-    @property
-    def delay(self) -> float:
-        return self.t_exit - self.t_in
+    均衡时两道等待必须相等，而等待 = 本道车数 / 本道份额，
+    所以份额 = 本道车数 / 总车数。这是**观测反解**，不是假设。
 
-
-@dataclass
-class Result:
-    t_main: float          # 主车道平均耗时 (s)，自抵达分流点起算
-    t_side: float          # 侧车道平均耗时 (s)
-    phi: float             # 实际走侧车道的比例
-    mu_eff: float          # 实测合并通过率 (veh/h)
-    q_up: int              # 结束时仍在分流点之前排队的车数
-    side_fill: float | None  # 侧车道首次灌满的时刻 (s)
-    n_main: int = 0
-    n_side: int = 0
-    # 分时段：[(起始秒, 主道耗时, 侧道耗时, 主道n, 侧道n), ...]
-    buckets: list = field(default_factory=list)
-
-    @property
-    def gain(self) -> float:
-        """稳态下侧车道省下多少秒。>0 = 并道划算。"""
-        return self.t_main - self.t_side
-
-    @property
-    def gain_early(self) -> float:
-        """最初几分钟（瞬态）侧车道省下多少秒。"""
-        for b in self.buckets:
-            if b[0] <= 120 and b[1] == b[1] and b[2] == b[2]:
-                return b[1] - b[2]
-        return float("nan")
-
-
-class Island:
-    """分流段微观仿真：一条上游长队 + 两条 12 格走廊 + 一个交替合流点。
-
-    时间步 1s。车在格间前进一格/秒（堵塞态爬行速度，只用来描述推进节奏）。
+    上一版锁死 50%，等价于假设侧道也排 570m —— 那正是"两队一样长"。
     """
-
-    def __init__(self, lam_in: float = LIGHT_CAP, mu: float = MU_MERGE,
-                 block: int = 3, phi: float | None = 0.45,
-                 adaptive: bool = False,
-                 cut_rate: float = 0.0, cut_cost: float = 1.6,
-                 guard: bool = True, guard_block: int = 8,
-                 seed: int = 0):
-        import random
-        self.rng = random.Random(seed)
-        self.lam = lam_in
-        self.h = 3600.0 / mu
-        self.block = block
-        self.phi = phi
-        self.adaptive = adaptive
-        self.cut_rate = cut_rate   # 合流处强行插入的概率
-        self.cut_cost = cut_cost   # 每次插入让被插方多等的秒数
-        self.guard = guard         # 保安是否介入
-        self.guard_block = guard_block
-
-        self.main: list[Car | None] = [None] * N_CELL
-        self.side: list[Car | None] = [None] * N_CELL
-        self.q: list[Car] = []     # 分流点之前的单一长队
-
-        self.t = 0.0
-        self.next_release = 0.0
-        self.phase = 0             # 0 = 主车道放行，1 = 侧车道
-        self.served = 0
-        self.mu_acc = 0.0
-        self.cid = 0
-        self.done: list[Car] = []
-        self.side_full_at: float | None = None
-        self.cuts = 0
-        self.guard_acts = 0
-        self._tick = 0
-
-    # -------------------------------------------------- 到达
-    def _arrive(self) -> None:
-        self.mu_acc += self.lam / 3600.0
-        while self.mu_acc >= 1.0:
-            self.mu_acc -= 1.0
-            self.cid += 1
-            self.q.append(Car(self.cid, t_in=self.t))
-
-    # -------------------------------------------------- 选道（在分流点）
-    def _choose(self) -> None:
-        """车到分流点才选道。
-
-        首选按意愿（φ）抽签；但到了 +80 必须选一条，所以首选道满了就退而求其次。
-        两条都满，就只能在队首等着 —— 上游不能超车。
-        """
-        while self.q:
-            c = self.q[0]
-            free_m = self.main[0] is None
-            free_s = self.side[0] is None
-            if not free_m and not free_s:
-                return
-            if self.adaptive:
-                # JSQ：只看眼前谁短；一样长就偏向侧道（侧道短，赌它快）
-                if free_s and not free_m:
-                    c.lane = "side"
-                elif free_m and not free_s:
-                    c.lane = "main"
-                else:
-                    c.lane = "side" if self._occ(self.side) <= self._occ(self.main) else "main"
-            else:
-                want = "side" if self.rng.random() < self.phi else "main"
-                other = "main" if want == "side" else "side"
-                if (want == "side" and free_s) or (want == "main" and free_m):
-                    c.lane = want
-                elif (other == "side" and free_s) or (other == "main" and free_m):
-                    c.lane = other        # 首选满了，被迫走另一条
-                else:
-                    return
-            lane = self.side if c.lane == "side" else self.main
-            if lane[0] is not None:
-                return
-            self.q.pop(0)
-            lane[0] = c
-
-    @staticmethod
-    def _occ(lane) -> int:
-        return sum(1 for x in lane if x is not None)
-
-    # -------------------------------------------------- 合流放行
-    def _serve(self) -> None:
-        guard = 0
-        while self.t >= self.next_release - 1e-9 and guard < 8:
-            guard += 1
-            cur, oth = (self.main, self.side) if self.phase == 0 else (self.side, self.main)
-            head = cur[N_CELL - 1]
-            if head is None:
-                head = oth[N_CELL - 1]
-                if head is None:                    # 两边都空，等车
-                    self.next_release = self.t + 0.5
-                    return
-                oth[N_CELL - 1] = None
-                head.t_exit = self.t
-                self.done.append(head)
-                self.next_release += self.h
-                continue
-            cur[N_CELL - 1] = None
-            head.t_exit = self.t
-            self.done.append(head)
-            self.served += 1
-            cost = self.h
-            # 对方车强行插入：打断当前节奏，多付 cut_cost
-            if self.cut_rate > 0 and oth[N_CELL - 1] is not None:
-                if self.rng.random() < self.cut_rate:
-                    cost += self.cut_cost
-                    self.cuts += 1
-            self.next_release += cost
-            if self.served >= self.block:
-                self.served = 0
-                self.phase = self._next_phase()
-
-    # -------------------------------------------------- 前进
-    def _advance(self) -> None:
-        for lane in (self.main, self.side):
-            for i in range(N_CELL - 1, 0, -1):
-                if lane[i] is None and lane[i - 1] is not None:
-                    lane[i] = lane[i - 1]
-                    lane[i - 1] = None
-
-    # -------------------------------------------------- 保安控制
-    def _next_phase(self) -> int:
-        """决定下一个放行块给谁。只在块边界调用，不在每个 tick 调用。
-
-        保安策略（标注 #3）：「看侧边右车道堵到红绿灯或者分流点的时候，
-        会阻塞主车道释放这部分车流。」
-
-        要点是它**切换放行块**，而不是永久霸占合流点 ——
-        放完一块侧道，侧道占用降下来，就自然切回主道。
-        如果每个 tick 都强制切侧道，主道会被彻底饿死（φ_real → 1.0），
-        那就不叫疏导，叫封路了。
-        """
-        if not self.guard:
-            return 1 - self.phase
-        occ = self._occ(self.side)
-        if occ >= self.guard_block and self.phase == 0:
-            self.guard_acts += 1
-            return 1                      # 侧道堵了，插一块给它
-        if occ <= self.guard_block // 2 and self.phase == 1:
-            return 0                      # 侧道疏通了，让主道走
-        return 1 - self.phase
-
-    def step(self) -> None:
-        self._tick += 1
-        self.t += 1.0
-        self._serve()
-        self._advance()
-        self._choose()
-        self._arrive()
-        if self.side_full_at is None and self._occ(self.side) >= N_CELL - 1:
-            self.side_full_at = self.t
-
-    def run(self, minutes: float = 40.0, win: tuple[float, float] = (900.0, 1800.0),
-            bucket: float = 60.0) -> Result:
-        """跑 minutes 分钟。
-
-        耗时只在「公平窗口」里取：t_in 落在 win 且**已经通过**的车。
-        避开两类偏差 ——
-          · 起始瞬态（第一分钟道路是空的，谁都秒过）
-          · 幸存者偏差（积压里没走掉的车不在 done 里，会低估耗时）
-
-        同时按 t_in 每 bucket 秒分桶，返回整条时间轴上的耗时对比 ——
-        换道收益是不是只在开头存在，靠这张表说话。
-        """
-        for _ in range(int(minutes * 60)):
-            self.step()
-        lo, hi = win
-        mc = [c for c in self.done if c.lane == "main" and lo <= c.t_in <= hi]
-        sc = [c for c in self.done if c.lane == "side" and lo <= c.t_in <= hi]
-        tm = sum(c.delay for c in mc) / len(mc) if mc else float("nan")
-        ts = sum(c.delay for c in sc) / len(sc) if sc else float("nan")
-        mid = [c for c in self.done if lo <= c.t_exit <= hi]
-        mu_eff = len(mid) / (hi - lo) * 3600.0 if mid else 0.0
-
-        from collections import defaultdict
-        agg = defaultdict(lambda: [[], []])
-        for c in self.done:
-            if c.t_exit < 0:
-                continue
-            agg[int(c.t_in // bucket)][0 if c.lane == "main" else 1].append(c.delay)
-        buckets = []
-        for k in sorted(agg):
-            m, s = agg[k]
-            am = sum(m) / len(m) if m else float("nan")
-            as_ = sum(s) / len(s) if s else float("nan")
-            buckets.append((k * bucket, am, as_, len(m), len(s)))
-
-        return Result(t_main=tm, t_side=ts,
-                      phi=len(sc) / max(1, len(mc) + len(sc)),
-                      mu_eff=mu_eff, q_up=len(self.q),
-                      side_fill=self.side_full_at,
-                      n_main=len(mc), n_side=len(sc), buckets=buckets)
+    return n_side / (n_main + n_side)
 
 
-# ---------------------------------------------------------------- 分析
-def fair_share(mu: float = MU_MERGE) -> float:
-    """交替 1:1 时每条车道分到的合流份额 (veh/h)。"""
-    return mu / 2.0
+def waits(n_main: float = N_MAIN, n_side: float = N_SIDE, mu: float = MU):
+    """两条队的排队耗时 (s)，不含空跑。"""
+    f = share(n_main, n_side)
+    return n_main / ((1 - f) * mu) * 3600.0, n_side / (f * mu) * 3600.0
 
 
-def quota_phi(mu: float = MU_MERGE, lam: float = LIGHT_CAP) -> float:
-    """侧车道能吞下的流量，占**上游需求**的比例。
+# ---------------------------------------------------------------- 个体策略
+@dataclass
+class Payoff:
+    """一个想插队的司机，三种走法的耗时 (s)，都从队尾算起。"""
+    stay_main: float      # 老实排主道
+    side_fail: float      # 走侧道，插不回去，一路到 +166
+    side_ok: float        # 走侧道，在 s 处插回主道
+    s_insert: float       # 插入位置
 
-    φ*·λ = μ/2  →  φ* = μ/(2λ) = 825/1978 ≈ 0.42
+    @property
+    def gain_if_insert(self) -> float:
+        return self.stay_main - self.side_ok
 
-    注意这是「相对需求」的口径，不是「相对通过量」。
-    两个数字都对，但说的不是一件事：
-      · μ/(2μ) = 50%  ← 侧车道占**实际通过量**的份额，容量守恒下锁死
-      · μ/(2λ) = 42%  ← 侧车道能吸收**上游需求**的份额，缺口 328 留在外面排队
-    混用这两个会得出「渗透率应该是 0.42」的错误结论。
+    @property
+    def loss_if_fail(self) -> float:
+        return self.side_fail - self.stay_main
+
+
+def payoff(s_insert: float, n_main: float = N_MAIN, n_side: float = N_SIDE,
+           mu: float = MU, v_free: float = V_FREE) -> Payoff:
+    """在 s_insert 插回主道，三种走法各要多久。
+
+    插入点 s 越靠北，前面剩的主道车越少，赚得越多；
+    但空跑代价也随里程线性增长（很便宜，404m 才 42 秒）。
     """
-    return fair_share(mu) / lam
+    t_main, _ = waits(n_main, n_side, mu)
+    f = share(n_main, n_side)
+    t_side_q = n_side / (f * mu) * 3600.0
+
+    ahead = (S_MERGE - s_insert) / CELL          # 插入后前面还有几辆
+    run = (s_insert - S_TAIL) / v_free           # 空跑到插入点
+    return Payoff(
+        stay_main=t_main,
+        side_fail=(S_MERGE - S_TAIL) / v_free + t_side_q,
+        side_ok=run + ahead / ((1 - f) * mu) * 3600.0,
+        s_insert=s_insert,
+    )
 
 
-def transit_time(veh_per_h: float) -> float:
-    """12 格以给定流率走完所需秒数：12 / (v/3600)。"""
-    return N_CELL / veh_per_h * 3600.0 if veh_per_h > 0 else float("inf")
+def best_case(n_main: float = N_MAIN, n_side: float = N_SIDE, mu: float = MU) -> Payoff:
+    """最理想：就在红绿灯南侧插进去。"""
+    return payoff(-CELL, n_main, n_side, mu)
+
+
+def worst_case(n_main: float = N_MAIN, n_side: float = N_SIDE, mu: float = MU) -> Payoff:
+    """最差：刚出队尾就插（等于没插）。"""
+    return payoff(S_TAIL + CELL, n_main, n_side, mu)
+
+
+# ---------------------------------------------------------------- 插入成功率
+def p_insert(q_gap: float, span: float = L_ZONE) -> float:
+    """一路扫过去，至少找到一个可用间隙的概率。
+
+    q_gap 是"每米遇到一个可用间隙"的概率。用独立伯努利近似 ——
+    真实间隙会成串出现（车流是离散的团），但一阶近似够用，
+    而且这个参数最后是用观测反解的，不是拍的。
+    """
+    return 1.0 - (1.0 - q_gap) ** span
+
+
+def breakeven_q(n_main: float = N_MAIN, n_side: float = N_SIDE,
+                mu: float = MU) -> float:
+    """让"赌一把"的期望收益刚好为零的那个 q_gap。
+
+    中奖概率 p、中奖省 G、失败亏 C：p·G = (1-p)·C
+    取中奖收益为最好情况（插在灯南），失败的损失是固定的。
+    """
+    b, w = best_case(n_main, n_side, mu), worst_case(n_main, n_side, mu)
+    g = b.gain_if_insert
+    c = w.loss_if_fail
+    # 中奖位置取平均（均匀分布下插入点约在中段）
+    g_avg = (b.gain_if_insert + w.gain_if_insert) / 2
+    if g_avg + c <= 0:
+        return 0.0
+    p_req = c / (g_avg + c)
+    if p_req >= 1.0:
+        return 1.0
+    # p = 1-(1-q)^L  →  q = 1-(1-p)^(1/L)
+    return 1.0 - (1.0 - p_req) ** (1.0 / L_ZONE)
+
+
+def simulate_lottery(q_gap: float, n: int = 40000, seed: int = 7,
+                     n_main: float = N_MAIN, n_side: float = N_SIDE,
+                     mu: float = MU) -> dict:
+    """蒙一次卡洛：n 个司机各自决定赌不赌，赌的各自抽插入位置。
+
+    返回期望耗时、中奖率、以及"赌"相对"不赌"的净收益。
+    """
+    rng = random.Random(seed)
+    t_main, _ = waits(n_main, n_side, mu)
+    f = share(n_main, n_side)
+    t_side_q = n_side / (f * mu) * 3600.0
+    t_fail = (S_MERGE - S_TAIL) / V_FREE + t_side_q
+
+    ok = 0
+    sum_ok = 0.0
+    sum_all = 0.0
+    for _ in range(n):
+        # 扫 404m，第一个可用间隙就插
+        hit = None
+        for k in range(int(L_ZONE)):
+            if rng.random() < q_gap:
+                hit = S_TAIL + k
+                break
+        if hit is None:
+            sum_all += t_fail
+        else:
+            ahead = (S_MERGE - hit) / CELL
+            t = (hit - S_TAIL) / V_FREE + ahead / ((1 - f) * mu) * 3600.0
+            ok += 1
+            sum_ok += t
+            sum_all += t
+    return {
+        "q_gap": q_gap,
+        "p": ok / n,
+        "t_side_expect": sum_all / n,
+        "t_side_if_ok": sum_ok / ok if ok else float("nan"),
+        "t_main": t_main,
+        "net": t_main - sum_all / n,     # >0 = 赌划算
+    }
+
+
+def solve_q_from_obs(n_main: float = N_MAIN, n_side: float = N_SIDE,
+                     mu: float = MU) -> float:
+    """用观测反解 q_gap —— 走的是守恒，不是调参。
+
+    侧道里那 24 辆不是凭空来的：它是"想插但没插成"的库存。
+    稳态下侧道的出口就是 +166 给它的份额（372 veh/h），所以
+
+        进入侧道的速率 × (1 − p) = 372 veh/h
+
+    而进入速率不可能超过整条走廊的需求（1812），于是
+
+        1 − p ≥ 372/1812 = 20.5%   →   p ≤ 79.5%
+
+    这是**上界**，由观测硬约束出来，不依赖任何主观参数。
+    把 p 换算成 q 得到 q 的上界；真正的 q 在这之下。
+    """
+    f = share(n_main, n_side)
+    q_side = f * mu                       # 侧道必须通过的流量
+    q_total = 1812.0                      # 反解需求峰值，见 traffic_model.meta.lambda_peak
+    p_max = 1.0 - q_side / q_total
+    return 1.0 - (1.0 - p_max) ** (1.0 / L_ZONE)
+
+
+def p_upper_bound(n_main: float = N_MAIN, n_side: float = N_SIDE,
+                  mu: float = MU) -> float:
+    """侧道库存 24 辆给出的插入成功率上界。"""
+    return p_insert(solve_q_from_obs(n_main, n_side, mu))
+
+
+# ---------------------------------------------------------------- 系统层
+def single_lane(mu_one: float = MU, n_tot: float = N_TOT) -> dict:
+    """对照情景：不给右侧分流（只用职工车道一个口）。
+
+    通过量不变（瓶颈还是 +166 那道单车道），但所有车只能排一列。
+
+    口径必须分清，否则会算出「长 1.8 倍」这种吓人的假数：
+      现状主道一列 = 570m（−404 → +166，81 辆），侧道另有一列 166m；
+      取消分流后所有人排一列 = 105 × 7 = 735m，从 +166 往南铺到 −569。
+
+    所以队尾是从 −404 **南移 165m**（对应灯南那段从 404→569，+41%），
+    而不是「404 变 735」—— 404 只是灯南的那一截，不是整列的长度。
+    """
+    t = n_tot / mu_one * 3600.0
+    col_m = n_tot * CELL                     # 单列总长 = 735m
+    tail_s = S_MERGE - col_m                 # 队尾里程 = 166 − 735 = −569
+    return {"mu": mu_one, "wait": t,
+            "tail_m": tail_s,                # 队尾 s 里程（负数，灯南）
+            "col_m": col_m,                  # 一列总长
+            "south_m": -tail_s,              # 灯南段长度 569m
+            "delta_m": abs(tail_s - S_TAIL), # 相对现状再往南 165m
+            "n_tot": n_tot}
+
+
+def lane_queue_note() -> str:
+    return (f"主道 {S_MERGE - S_TAIL:.0f}m 排满 = {N_MAIN:.0f} 辆；"
+            f"侧道封顶 {L_SIDE_Q:.0f}m = {N_SIDE:.0f} 辆")
+
+
+# ---------------------------------------------------------------- 报告
+def analysis() -> dict:
+    """把这一节要用的数字一次算全，供 report.py 导出到网页。"""
+    t_main, t_side = waits()
+    b, w = best_case(), worst_case()
+    q_req = breakeven_q()
+
+    # 敏感性：插入成功率从 0 到 1
+    curve = []
+    for p in (0.0, 0.1, 0.2, 0.3, 0.5, 0.7, 0.9, 1.0):
+        g_avg = (b.gain_if_insert + w.gain_if_insert) / 2
+        net = p * g_avg - (1 - p) * w.loss_if_fail
+        curve.append({"p": p, "net": round(net, 1)})
+
+    # 门槛：净收益刚好为 0 时的 p
+    g_avg = (b.gain_if_insert + w.gain_if_insert) / 2
+    p_req = w.loss_if_fail / (g_avg + w.loss_if_fail)
+
+    # 插入位置剖面
+    prof = []
+    for s in (-404, -350, -300, -250, -200, -150, -100, -50, -7):
+        pf = payoff(s)
+        prof.append({"s": s, "run": round((s - S_TAIL) / V_FREE, 1),
+                     "wait": round(pf.side_ok, 1),
+                     "gain": round(pf.gain_if_insert, 1)})
+
+    single = single_lane()
+
+    return {
+        "n_main": round(N_MAIN), "n_side": round(N_SIDE), "n_tot": round(N_TOT),
+        "share": round(share(), 4),
+        "mu_main": round((1 - share()) * MU), "mu_side": round(share() * MU),
+        "t_main": round(t_main, 1), "t_side_queue": round(t_side, 1),
+        "t_run": round(T_RUN, 1),
+        "stay_main": round(b.stay_main, 1),
+        "side_fail": round(b.side_fail, 1),
+        "side_ok_at_light": round(b.side_ok, 1),
+        "gain_best": round(b.gain_if_insert, 1),
+        "loss_fail": round(w.loss_if_fail, 1),
+        "q_breakeven": round(q_req, 7),
+        "p_req": round(p_req, 3),
+        "p_upper": round(p_upper_bound(), 3),
+        "curve": curve,
+        "profile": prof,
+        "single": {"mu": single["mu"], "wait": round(single["wait"], 1),
+                   "tail_m": round(single["tail_m"]),
+                   "col_m": round(single["col_m"]),
+                   "south_m": round(single["south_m"]),
+                   "delta_m": round(single["delta_m"])},
+    }
 
 
 def main() -> None:
-    BAR = "=" * 86
+    BAR = "=" * 88
+    a = analysis()
     print(BAR)
-    print("换道博弈：并到侧车道，到底划不划算")
+    print("换道博弈：插到侧车道赌一把，到底值不值")
     print(BAR)
-    mu_half = fair_share()
-    phis = quota_phi()
     print(f"""
-  结构   上游长队(可到 -404m) ──→ +80 分岔 ──┬── 主车道 12 格 ──┐
-                                          └── 侧车道 12 格 ──┴── +166 交替合流 {MU_MERGE:.0f}
+  走廊结构（全程并行，换道只在灯南）
 
-  上游输入 {LIGHT_CAP:.0f} veh/h（红绿灯能力），合流只吃 {MU_MERGE:.0f}，缺口 {LIGHT_CAP - MU_MERGE:.0f}。
-  交替 1:1 → 每道 {mu_half:.0f} veh/h，侧车道空跑一遍只要 {transit_time(mu_half):.0f} 秒。""")
+    {S_TAIL:+.0f} 队尾 ────── {S_LIGHT:+.0f} 红绿灯 ────── {S_MERGE:+.0f} 合并
+      主道 单列 {a['n_main']} 辆             主道 24 格
+      侧道 空跑 {L_ZONE:.0f}m，可换道        侧道 {a['n_side']} 辆（保安封顶 {L_SIDE_Q:.0f}m）
+                                            合流 {MU:.0f} veh/h ← 唯一瓶颈
 
-    r = Island(phi=0.45, guard=True).run(40)
+  两条硬约束推出一个反直觉的结论：
+    · 过了灯，车道就锁死了 —— 不能从侧道再回主道
+    · 两条道最后都要过 +166 那个口子，谁也没特权""")
 
-    print("\n" + "-" * 86)
-    print("一、换道收益的时间剖面：只有开头三分钟是真的")
-    print("-" * 86)
-    print(f"  {'进入分流点':>10}{'主道耗时':>10}{'侧道耗时':>10}{'侧道省':>9}")
-    print("  " + "-" * 44)
-    for b in r.buckets[:8]:
-        t, am, as_, nm, ns = b
-        if am != am or as_ != as_:
-            continue
-        mark = " ← 侧道灌满" if 150 <= t <= 210 else ""
-        print(f"  {t / 60:>7.0f} 分{am:>10.1f}{as_:>10.1f}{am - as_:>+9.1f}{mark}")
+    print("\n" + "-" * 88)
+    print("一、先算清份额：不是 50%，是观测直接反解出来的")
+    print("-" * 88)
+    print(f"""  均衡时两条队的等待必须相等，于是
+        份额 = 本道车数 / 总车数 = {a['n_side']}/{a['n_tot']} = {a['share']:.1%}
+    主道 {a['mu_main']} veh/h，侧道 {a['mu_side']} veh/h。
+
+  这不是假设，是**观测**。如果我硬说份额是 50%，等于说侧道也得排到 570m ——
+  那就是"两队一样长"，正好是你发现的那个错。
+  你看到的侧道只有 166m，所以它只能拿到 {a['share']:.0%}。""")
+
+    print("\n" + "-" * 88)
+    print("二、走侧道本身是亏的，而且亏得很精确")
+    print("-" * 88)
+    print(f"""  老实排主道：        {a['stay_main']:6.0f} 秒
+  走侧道，插不回去：  {a['side_fail']:6.0f} 秒   ← 净亏 {a['loss_fail']:+.0f} 秒
+
+  为什么"排队时间相等、总耗时却更久"？因为份额是**照车数比例**分的：
+    主道 {a['n_main']} 辆 ÷ 主道份额 = 侧道 {a['n_side']} 辆 ÷ 侧道份额
+  两边的等待被这条等式锁在一起，一秒钟都不差。
+  侧道多的那一截，纯粹是它要把 {S_MERGE - S_TAIL:.0f}m 空着跑一遍（{a['loss_fail']:.0f} 秒）。
+
+  **纯排队模型里，侧道永远更慢，慢得刚好等于一次空跑。**""")
+
+    print("\n" + "-" * 88)
+    print("三、全部收益都在「插得回去」上：插在灯南能省多少")
+    print("-" * 88)
+    print(f"  {'插入位置':>10}{'空跑 s':>9}{'总耗时 s':>10}{'相对主道':>10}")
+    print("  " + "-" * 42)
+    for r in a["profile"]:
+        print(f"  {r['s']:>8.0f}m{r['run']:>9.1f}{r['wait']:>10.1f}{r['gain']:>+10.1f}")
     print(f"""
-  这是整件事的关键，也是最容易被误读的地方：
+  越靠北插越赚，因为前面剩的主道车越少；而空跑很便宜（404m 才 {a['t_run']:.0f} 秒）。
+  最理想是在灯南插进去，省 {a['gain_best']:.0f} 秒 —— 等于一次空跑的时间还多。
+  刚出队尾就插，等于没插（省 {a['profile'][0]['gain']:.0f} 秒，白跑一趟）。
 
-  · 头两分钟侧车道确实快，最多省 {max(b[1] - b[2] for b in r.buckets[:4] if b[1] == b[1]):.0f} 秒 —— 因为它是空的，12 格任你跑。
-  · 第 3 分钟收益就归零了，此后稳定在 ±0.5 秒（纯抖动）。
-  · 归零时刻 ≈ 侧车道灌满时刻（{r.side_fill:.0f} 秒）。
+  这就是全部的秘密：**侧道的价值不在"排得短"，在"能跳队"。**""")
 
-  所以「变道更快」这个直觉**在个体层面成立，但只在系统还没饱和的那一小段**。
-  等你想并的时候，旁边那条早就满了 —— 因为它只有 12 格。""")
-
-    print("\n" + "-" * 86)
-    print("二、稳态：无论多少人想并，实际并成的都是五成")
-    print("-" * 86)
-    print(f"  {'φ 想并比例':>12}{'实际并成':>10}{'主道 s':>9}{'侧道 s':>9}{'省 s':>8}{'侧道灌满':>10}")
-    print("  " + "-" * 62)
-    for phi in (0.1, 0.3, 0.45, 0.7, 1.0):
-        rr = Island(phi=phi, guard=True).run(40)
-        fill = f"{rr.side_fill:.0f}s" if rr.side_fill else "—"
-        print(f"  {phi:>12.2f}{rr.phi:>10.2f}{rr.t_main:>9.1f}{rr.t_side:>9.1f}"
-              f"{rr.gain:>+8.1f}{fill:>10}")
+    print("\n" + "-" * 88)
+    print("四、于是它变成一张彩票")
+    print("-" * 88)
+    print(f"  {'插入成功率':>12}{'期望净收益 s':>14}  判定")
+    print("  " + "-" * 46)
+    for c in a["curve"]:
+        verdict = "划算" if c["net"] > 0 else "亏本"
+        print(f"  {c['p']:>12.0%}{c['net']:>+14.0f}  {verdict}")
     print(f"""
-  实际并成比例锁死在 50%，跟你想并的意愿无关。
-  因为合流是 1:1 交替的，两条道各拿走一半通过量 —— 这是容量守恒，不是选择。
-  侧车道每小时的「名额」= {mu_half:.0f} 个，而想并的车有 {LIGHT_CAP * 0.45:.0f} 个，抢不到的就留在主道排队。""")
+  门槛是 {a['p_req']:.0%}：成功率过不了这个数，赌就是亏的。
 
-    print("\n" + "-" * 86)
-    print("三、队尾长度变了吗（零和性）")
-    print("-" * 86)
-    print(f"  {'φ':>6}{'实测 μ':>10}{'上游积压':>10}{'相对基准':>11}")
-    print("  " + "-" * 40)
-    base = None
-    for phi in (0.1, 0.45, 1.0):
-        rr = Island(phi=phi, guard=True).run(40)
-        if base is None:
-            base = rr.q_up
-        print(f"  {phi:>6.2f}{rr.mu_eff:>10.0f}{rr.q_up:>8d} 车{(rr.q_up / base - 1) * 100:>+10.1f}%")
-    print(f"""
-  积压几乎不动。因为缺口是天定的：{LIGHT_CAP:.0f} − {MU_MERGE:.0f} = {LIGHT_CAP - MU_MERGE:.0f} veh/h，
-  这 {LIGHT_CAP - MU_MERGE:.0f} 辆/小时不管走哪条道都得在外面等。
+  这个门槛可以拿观测去卡。侧道里那 {a['n_side']} 辆是"想插没插成"的库存，
+  稳态下侧道出口就是它分到的 {a['mu_side']} veh/h，所以
 
-  **换道是零和的：它只改变「谁在等」，不改变「多少人在等」。**""")
+      进入侧道的速率 × (1 − p) = {a['mu_side']}
 
-    print("\n" + "-" * 86)
-    print("四、强行插入：唯一真的伤害所有人的通道")
-    print("-" * 86)
-    print(f"  {'插入概率':>10}{'实测 μ':>10}{'相对基准':>11}{'主道耗时 s':>12}{'积压增量':>10}")
-    print("  " + "-" * 58)
-    b0 = None
-    for cr in (0.0, 0.02, 0.05, 0.10, 0.20):
-        rr = Island(phi=0.45, cut_rate=cr, guard=True).run(40)
-        if b0 is None:
-            b0 = (rr.mu_eff, rr.q_up)
-        print(f"  {cr:>10.2f}{rr.mu_eff:>10.0f}{(rr.mu_eff / b0[0] - 1) * 100:>+10.1f}%"
-              f"{rr.t_main:>12.1f}{rr.q_up - b0[1]:>+10d}")
-    print(f"""
-  插队打断合流节奏，μ 掉下来的部分直接加到缺口上，队尾就跟着往南推。
-  并道的人自己省几十秒，代价摊给后面所有人 —— 典型的负外部性。
-  这也是为什么「换道自私但无害」是错的：稳态下换道无害也无益，
-  唯独插队这一种做法，是真的把整条队变长了。""")
+  进入速率再大也大不过整条走廊的需求 1812，于是 p ≤ {a['p_upper']:.0%}。
+  也就是说：**成功率有个理论天花板 {a['p_upper']:.0%}，但它到底落在门槛之上还是之下，
+  只有现场能定。** 这正是这个模型唯一还没被观测钉死的地方。""")
+
+    print("\n" + "-" * 88)
+    print("五、你怀疑的那件事：不给右侧分流，是不是更好")
+    print("-" * 88)
+    s = a["single"]
+    print(f"""  关掉右侧登记道 → 只剩一个口，无合流、无换道可能。
+
+    通过量    {s['mu']:.0f} veh/h（不变 —— 瓶颈还是 +166 那道单车道）
+    等待      {s['wait']:.0f} 秒（不变 —— 车数 ÷ 通过量）
+    一列总长  {s['col_m']:.0f} 米（{a['n_tot']} 辆 × 7m）
+    队尾      {s['tail_m']:.0f}（从 +{S_MERGE:.0f} 往南铺满一列）
+    灯南段    {s['south_m']:.0f} 米（现状是 {abs(S_TAIL):.0f} 米）
+
+  你的直觉对了一半：**队伍确实更长，灯南那段从 {abs(S_TAIL):.0f}m 涨到 {s['south_m']:.0f}m，
+  队尾再往南推 {s['delta_m']:.0f} 米（+{s['south_m'] / abs(S_TAIL) - 1:.0%}）**。
+  但"更长"不等于"更慢"：等待时间一分不差，因为通过的那个口子宽度没变。
+
+  所以取消分流在**通过量**口径上是平的，代价是队尾从 {abs(S_TAIL):.0f}m 推到 {s['south_m']:.0f}m，
+  视觉上像堵了一大截。这是典型的"看起来更糟，其实没变"，也是最容易被投诉的那类改动。""")
 
     print("\n" + BAR)
     print("结论")
     print(BAR)
-    print(f"""  1. 换道在个体的**瞬时**判断里是对的：空着的侧车道确实快，能省 ~20 秒。
-  2. 但侧车道只有 12 格，{r.side_fill:.0f} 秒就灌满，收益归零。
-     你观察到的「有些车没耐心并过去」，争的就是这不到三分钟的先机。
-  3. 稳态下两条道严格等价（差 0.0 秒），因为合流 1:1 分配、两道都在饱和。
-  4. 换道不改变队尾长度。它只改变**你在队里的相对位置**，零和。
-  5. 真正让队变长的是插队：μ 每掉 1%，缺口涨 1%，队尾往南推。
-  6. 保安的疏导策略（标注 #3）因此很关键 —— 他在替系统做配额分配，
-     否则侧车道会先被抢满、然后变成第二条主车道，两条一起烂。""")
+    print(f"""  1. 份额不是 50%，是 {a['share']:.0%}（观测反解）。上一版锁死 1:1 是错的，
+     那个"稳态两道差 0.0 秒"的结论建立在两队等长的假设上，作废。
+  2. 走侧道本身必亏 {a['loss_fail']:.0f} 秒 —— 多付一次空跑，通过量一点没多。
+  3. 唯一收益是插回主道、跳过前面那一截，最好能省 {a['gain_best']:.0f} 秒。
+  4. 所以这是彩票：成功率要过 {a['p_req']:.0%} 才划算。门槛可以拿侧道库存卡出上界
+     {a['p_upper']:.0%}，但要判断它落在门槛哪一侧，需要一次现场计数。
+  5. 取消右侧分流：通过量和等待都不变，队尾从灯南 {abs(S_TAIL):.0f}m 推到 {s['south_m']:.0f}m
+     （再往南 {s['delta_m']:.0f} 米）。你的怀疑成立，代价是更长的一条队。""")
     print(BAR)
 
 

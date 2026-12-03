@@ -51,6 +51,8 @@ global.addEventListener=()=>{};
 new Function('D',code)(D);
 // 强制最坏画面：灯北 47 格全部灌满 + 队列越过 −404。
 // 这样验收图一定覆盖到最容易出错的边界，而不是只看到"平时好看"的那一帧。
+// 454 是实测平滑峰值（旧版写的是 454 那个错误口径，现在是 438），
+// 故意取 454 而不是 438：要越过 −404 一点点，好验裁切与游标夹边。
 if (window.LINKFILL) window.LINKFILL(47);
 if (window.PLANTAIL) window.PLANTAIL(454);
 const out={};

@@ -71,23 +71,27 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 <header>
   <h1>科学岛南门 · 早高峰排队模型</h1>
   <div class="sub">
-    中科院合肥物质科学研究院南大门 · 南北向 602m 链路
+    中科院合肥物质科学研究院南大门 · 南北向 <span id="hdrLen">—</span>m 链路
     <span class="tag">GCJ-02</span><span class="tag">2026-12-02</span>
   </div>
 </header>
 
 <h2>一句话结论</h2>
-<p class="lead">堵点不在红绿灯，在灯北 166m 那个「双车道并单车道」的合流点。</p>
+<p class="lead">旧结论「堵点只在灯北那个合并点、改红绿灯没用」被实测推翻了 —— 直行绿灯只有 40s，红绿灯本身就是第二个瓶颈。</p>
 <div class="grid g4">
-  <div class="card"><div class="kv">真瓶颈能力<b class="red">1650</b><span>veh/h · 人工交替</span></div></div>
-  <div class="card"><div class="kv">红绿灯能力<b class="green">1978</b><span>veh/h · 2车道×60/100</span></div></div>
-  <div class="card"><div class="kv">峰值需求<b class="amber">2019</b><span>veh/h · 由 404m 反解</span></div></div>
-  <div class="card"><div class="kv">每天损失<b>8</b><span>车·小时</span></div></div>
+  <div class="card"><div class="kv">直行相位能力<b class="red" id="kCapNb">—</b><span>veh/h · <span id="kRatio">—</span> 绿信比</span></div></div>
+  <div class="card"><div class="kv">2 并 1 能力<b class="amber" id="kMu">—</b><span>veh/h · 人工交替</span></div></div>
+  <div class="card"><div class="kv">峰值需求<b class="amber" id="kLam">—</b><span>veh/h · 由 404m 反解</span></div></div>
+  <div class="card"><div class="kv">每天损失<b id="kLoss">—</b><span>车·小时</span></div></div>
 </div>
 
 <div class="tip">
-  <b>为什么红绿灯不是瓶颈：</b>它每个周期能放 1978 辆车/小时，但下游那个合流点只吃 1650。
-  多出来的 369 veh/h 无处可去，全部沉进灯北那 166m 的双车道里 —— 灌满之后，绿灯亮着、车队不动。
+  <b>两处瓶颈几乎一样高，这是最难办的情况。</b>
+  直行相位一小时只能放 <b id="kCapNb2">—</b> 辆，2 并 1 只能放 <b id="kMu2">—</b> 辆，
+  而峰值需求是 <b id="kLam2">—</b>。两处同时欠账，于是 ——<br>
+  · <b>只打通 2 并 1：一点改善都没有</b>（峰值 438m → 438m，一动没动）<br>
+  · <b>只给直行加绿灯（50/30）：438m → 76m</b>，几乎清空<br>
+  真正的判据是左转占多少：低于 <b id="kCross">—</b> 时合流更紧，高于它时直行相位更紧。
 </div>
 
 <h2>这条路到底长什么样</h2>
@@ -98,8 +102,8 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 </div>
 
 <div class="tip">
-  <b>上面那张是按真比例画的，没有一处拉伸。</b>这段路 <b>569m 长 × 27m 宽</b>，宽高比 1:21 ——
-  所以横向铺开时，1m 只有 1.6px，一辆车宽不到 6px。要在一张图里既看全 569m 又看清每辆车，物理上做不到，
+  <b>上面那张是按真比例画的，没有一处拉伸。</b>这段路 <b><span id="planLen">—</span>m 长 × 27m 宽</b>，宽高比 1:21 ——
+  所以横向铺开时，1m 只有 1.6px，一辆车宽不到 6px。要在一张图里既看全 <span id="planLen2">—</span>m 又看清每辆车，物理上做不到，
   于是下面单独把瓶颈段（红绿灯 → 合流点）拉出来放大：<b>同一套几何、同一个渲染函数</b>，只是换了比例尺。
 </div>
 
@@ -109,11 +113,12 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
     <b>放大段里对得上号的细节：</b>右侧那条弧线就是侧车道 —— 它在 +80 分叉、向东凸出最多 15m、
     到 +166 收回来，你圈的「这是个弯路」在图上就是这个形状。
     +123 那道黄色虚线是闸门，<b>不落杆</b>，不参与容量链。
-    右车道在 +151 处开始向中间收，到 +166 与左车道并成一条 —— <b>这就是真瓶颈</b>：
-    两条道 1978 veh/h 灌进一条道 1650 veh/h，多出来的 369 只能堆在灯北。<br>
-    <b>灯北走廊里那些暗红色的车</b>（47 格，模型里的「隐形缓冲」）就是被堵住的证据：
-    它们前面没有红灯、脚下没有障碍，就是不动。这也是为什么你在 7:10 左右还感觉不到堵 ——
-    积压先被这 47 格吃掉，等它灌满（约 7:22）队列才开始往南冲。
+    右车道在 +151 处开始向中间收，到 +166 与左车道并成一条。<br>
+    <b>灯北走廊里那些暗红色的车</b>（47 格，166m × 2 车道）是「过了灯也走不动」的证据：
+    它们前面没有红灯、脚下没有障碍，就是不动 —— 因为下游 <span id="noteMu">—</span> veh/h 的合流口吃不下。<br>
+    这里要纠正一个旧说法：那 47 格<b>从来不是缓冲</b>。实测直行绿灯只有 40s 之后，
+    直行自身放行能力 <span id="noteNb">—</span> veh/h 就一直在欠账，而这 47 格峰值只用到 22 格、
+    每个绿灯都清空一次 —— 它跟着相位抖，没有「先替你把积压吃掉二十分钟」这回事。
     <b>把鼠标移到下面「一天怎么堆起来」的那条曲线上</b>，这两张图会跟着一起动。
   </div>
 </div>
@@ -134,33 +139,27 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 </div>
 
 <h2>容量链</h2>
-<p class="lead">整条 602m 上只有两处限流，量级差二十多倍。</p>
+<p class="lead">实测信号配时之后，红绿灯不再是「绰绰有余」—— 它和合并点几乎打平。</p>
 <div class="card">
   <table>
     <thead><tr><th>断面</th><th class="n">能力 veh/h</th><th class="n">对峰值需求</th><th>判定</th></tr></thead>
-    <tbody>
-      <tr><td>红绿灯（2 车道 × 60/100）</td><td class="n green">1978</td><td class="n">−41</td><td class="note">余量薄到近乎零</td></tr>
-      <tr><td><b>2 并 1（人工交替）</b></td><td class="n red"><b>1650</b></td><td class="n red">−369</td><td class="note"><b>真瓶颈 ★</b></td></tr>
-      <tr><td>闸门（+123，不落杆）</td><td class="n">不限流</td><td class="n">—</td><td class="note">不参与容量链</td></tr>
-    </tbody>
+    <tbody id="caps"></tbody>
   </table>
+  <div class="note" id="capNote" style="margin-top:12px"></div>
 </div>
 
 <h2>一天怎么堆起来、怎么散掉</h2>
-<p class="lead">逐秒仿真，按灯周期做 100s 滑动平均，去掉红绿锯齿。<b>鼠标划过曲线</b>可以看任意时刻。</p>
+<p class="lead">逐秒仿真，按灯周期（106s）做滑动平均，去掉红绿锯齿。<b>鼠标划过曲线</b>可以看任意时刻。</p>
 <div class="card">
   <div id="chart"></div>
   <div class="legend">
     <span><i style="background:#5b6675"></i>到达率 λ (veh/h)</span>
     <span><i style="background:#e2574c"></i>队列长度 (m)</span>
-    <span><i style="background:#4d9ff2;opacity:.5"></i>红绿灯能力 1978</span>
+    <span><i style="background:#4d9ff2;opacity:.5"></i>红绿灯直行能力</span>
   </div>
 </div>
 
-<div class="tip">
-  <b>「稳定」的物理含义：</b>7:46 之后需求回落到 ≈1650，正好等于合流点能力，队列就钉在 454m 不动 ——
-  这是 λ ≈ μ 的平衡态，不是继续恶化。前 21 分钟你看不出堵，因为 166m 短链路先吃掉了 47 辆车。
-</div>
+<div class="tip" id="plateauTip"></div>
 
 <h2>四种改法</h2>
 <p class="lead">需求曲线固定不变，只改断面能力。</p>
@@ -169,50 +168,79 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 </div>
 
 <h2>换道到底划不划算</h2>
-<p class="lead">你说没耐心的车会直接并到侧车道 —— 这一节就是给这个行为算的账。</p>
+<p class="lead">你说没耐心的车会硬挤到侧车道，指望保安交替放行、或者主道有间隙就插回去 —— 而且插入只能在红绿灯以南。
+这一节就按这个规则算账，不按「两条队一样长」算。</p>
+
 <div class="grid g4" style="margin-bottom:16px">
-  <div class="card"><div class="kv">头三分钟最多省<b class="green" id="lcGain">—</b><span>秒 · 侧车道还空着</span></div></div>
-  <div class="card"><div class="kv">侧车道灌满<b class="amber" id="lcFill">—</b><span>秒之后收益归零</span></div></div>
-  <div class="card"><div class="kv">稳态实际并成<b id="lcPhi">—</b><span>与想并多少无关</span></div></div>
-  <div class="card"><div class="kv">稳态两道耗时差<b id="lcDiff">—</b><span>秒 · 严格等价</span></div></div>
+  <div class="card"><div class="kv">侧道分到的份额<b class="blue" id="lcShare">—</b><span id="lcShareNote">—</span></div></div>
+  <div class="card"><div class="kv">走侧道插不回去<b class="red" id="lcFail">—</b><span>秒 · 白跑一趟</span></div></div>
+  <div class="card"><div class="kv">插在灯南最多省<b class="green" id="lcBest">—</b><span>秒 · 全部收益在这</span></div></div>
+  <div class="card"><div class="kv">赌一把的门槛<b class="amber" id="lcReq">—</b><span>成功率 · 低于它就亏</span></div></div>
 </div>
+
 <div class="card">
   <div id="lcChart"></div>
   <div class="legend">
-    <span><i style="background:#e2574c"></i>主车道耗时</span>
-    <span><i style="background:#4d9ff2"></i>侧车道耗时</span>
-    <span><i style="background:#3fb950"></i>侧车道省下的时间（绿柱）</span>
+    <span><i style="background:#9aa7b8"></i>老实排主道</span>
+    <span><i style="background:#4d9ff2"></i>走侧道 + 在 s 处插回（总耗时）</span>
+    <span><i style="background:#d9a13b"></i>其中空跑的那一段</span>
+    <span><i style="background:#3fb950"></i>相对主道省下的时间</span>
+  </div>
+  <div class="note" style="margin-top:10px">
+    横轴是<b>插回主道的位置</b>，从队尾 −404 一直往北到灯南 −7。<b>越靠北插越赚</b>，
+    因为前面剩的主道车越少；而空跑很便宜 —— 404m 才 <span id="lcRun">—</span> 秒，
+    比你想象中便宜得多，这也是「赌一把」这件事在物理上成立的原因。
   </div>
 </div>
 
 <div class="tip">
-  <b>为什么收益会归零：</b>侧车道只有 12 格（86m ÷ 7m）。它空的时候你并过去确实快，
-  但所有人都这么想，180 秒就把 12 格灌满。灌满之后两条道严格等价 ——
-  因为合流是 1:1 交替，各拿一半通过量，这是<b>容量守恒</b>，不是选择。
+  <b>关键：走侧道本身一分钱收益都没有。</b>两条道最后都要挤过 +166 那个口子，谁也没特权；
+  侧道唯一的收益来源是<b>插回主道、跳过前面那一截</b>。<br>
+  · 插得回去 = 赚；插不回去 = 净亏一次空跑（<span id="lcFail2">—</span> 秒）。<br>
+  · 所以这不是「哪条队更快」，这是一张彩票：中奖省 <span id="lcBest2">—</span> 秒，不中亏 <span id="lcFail3">—</span> 秒。
 </div>
 
-<div class="card" style="margin-top:16px">
-  <table>
-    <thead><tr><th>φ 想并比例</th><th class="n">实际并成</th><th class="n">主道耗时 s</th>
-      <th class="n">侧道耗时 s</th><th class="n">侧道省 s</th><th class="n">上游积压</th></tr></thead>
-    <tbody id="lcSteady"></tbody>
-  </table>
-  <div class="note" style="margin-top:12px">
-    想并的意愿从 10% 提到 100%，实际并成的永远是 50%。侧车道每小时只有
-    <b id="lcQuota">—</b> 个名额，抢不到的就留在主道排队。
+<div class="grid g2" style="margin-top:16px">
+  <div class="card">
+    <div class="kv" style="margin-bottom:10px">期望净收益 vs 插入成功率</div>
+    <div id="lcLottery"></div>
+  </div>
+  <div class="card">
+    <div class="kv" style="margin-bottom:10px">逐点算账</div>
+    <table>
+      <thead><tr><th class="n">成功率</th><th class="n">期望净收益</th><th>判定</th></tr></thead>
+      <tbody id="lcCurve"></tbody>
+    </table>
   </div>
 </div>
 
 <div class="card" style="margin-top:16px">
+  <div class="note" style="margin-bottom:14px">
+    <b>门槛 <span id="lcReq2">—</span> 可以拿观测卡出一个上界。</b>
+    侧道里那 <span id="lcNSide">—</span> 辆不是凭空来的，是「想插没插成」的库存 ——
+    稳态下侧道出口就是它分到的 <span id="lcMuSide">—</span> veh/h，于是
+    <code>进入侧道速率 × (1 − p) = <span id="lcMuSide2">—</span></code>。
+    进入速率再大也大不过整条走廊的需求 <span id="lcLam">—</span> veh/h，所以
+    <b>p ≤ <span id="lcUpper">—</span></b>。这个上界一行假设都没有，纯粹是守恒。
+    它到底落在门槛之上还是之下，只有现场数一次能定 ——
+    这也是整个模型唯一还没被观测钉死的地方。
+  </div>
+</div>
+
+<h2>你怀疑的那件事：不给右侧分流会不会更好</h2>
+<p class="lead">你说「我怀疑不给右侧分流是不是更好（但队伍会更长）」。这一句可以直接算。</p>
+<div class="card">
   <table>
-    <thead><tr><th>强行插入概率</th><th class="n">实测 μ</th><th class="n">相对基准</th>
-      <th class="n">上游积压</th><th class="n">积压增量</th></tr></thead>
-    <tbody id="lcCut"></tbody>
+    <thead><tr><th>口径</th><th class="n">现状（两道）</th><th class="n">只留一个口</th><th>说明</th></tr></thead>
+    <tbody id="lcSingle"></tbody>
   </table>
-  <div class="note" style="margin-top:12px">
-    <b>换道是零和的：它只改变「谁在等」，不改变「多少人在等」。</b>
-    唯一真的伤害所有人的是<b>强行插入</b>（cut-in）—— 它会把合流点的实际通行能力压下去，
-    那多出来的积压是实打实新增的，不是从别的车道挪过来的。
+  <div class="note" style="margin-top:14px">
+    <b>你的直觉对了一半。</b>队伍确实更长 —— 所有人排成一列，<span id="lcCol">—</span> 米，
+    从 +166 往南铺到 <span id="lcTail">—</span>，灯南那段从 404m 涨到 <span id="lcSouth">—</span>
+    （<span id="lcDelta">—</span>）。<br>
+    但「更长」不等于「更慢」：<b>等待时间一分不差</b>，因为通过的那个口子宽度没变。
+    取消分流在通过量口径上是平的，代价是队尾再往南推 <span id="lcDelta2">—</span> 米，
+    视觉上像堵了一大截。这是典型的「看起来更糟，其实没变」，也是最容易被投诉的那类改动。
   </div>
 </div>
 
@@ -242,7 +270,7 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
   数据：<code>data/points.json</code>（10 个标注点，GCJ-02）· 模型：<code>model/traffic_model.py</code>、
   <code>model/lane_change.py</code><br>
   几何：<code>model/geo.py</code> 把 s 里程映射回真实经纬度，10 点反算误差 &lt; 2.1m<br>
-  参数：停车密度 7 m/车 · 周期 100s / 南北绿 60s · 2 并 1 人工交替 1650 veh/h · 左转占比 3%<br>
+  参数：停车密度 7 m/车 · 周期 106s / 南北直行绿 40s / 东西左转绿 40s · 2 并 1 人工交替 1650 veh/h · 左转占比 18%<br>
   重建：<code>python model/report.py</code> → <code>python build_site.py</code>
 </footer>
 
@@ -271,6 +299,94 @@ const HOV = (function(){
 const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.round((t-hh)*60);
   return `${hh}:${String(mm).padStart(2,'0')}`; };
 
+/* ============ 指标卡与容量链 ============ */
+/* 「一句话结论」那四张卡和「容量链」表原先都是硬编码的数字，
+   现在全部从 data.json 取 —— 参数一改，页面跟着改，不会出现
+   文字说 1650、表里写 1978 这种自相矛盾。 */
+(function headline(){
+  const M = D.meta;
+  const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+
+  // 每天损失：在排的车数 × 每车过瓶颈的时间
+  // 单一口径：每车等 N_VIS/μ 小时，共 N_VIS 车 → N_VIS²/μ 车·小时。
+  // 别再乘 ×2 了，N_VIS=105 已经把两条道都算进去了。
+  const nVis = D.geometry.n_vis;
+  set('kLoss', Math.round(nVis * nVis / M.mu_merge));   // ≈ 6.7 → 7 车·小时
+
+  set('kCapNb', M.cap_nb);
+  set('kRatio', (M.green_nb / M.cycle * 100).toFixed(0) + '%');
+  set('kMu', M.mu_merge.toFixed(0));
+  set('kLam', M.lambda_peak);
+  set('kCapNb2', M.cap_nb);
+  set('kMu2', M.mu_merge.toFixed(0));
+  set('kLam2', M.lambda_peak);
+
+  // 交叉点：f_left 使 cap_nb/(1-f) == mu_merge
+  const fCross = 1 - M.cap_nb / M.mu_merge;
+  set('kCross', (fCross*100).toFixed(1) + '%');
+
+  set('noteMu', M.mu_merge.toFixed(0));
+  set('noteNb', M.cap_nb);
+
+  // 链路总长：队尾 → 合流。以前页头写 602m、俯视图说明写 569m，两个数都是旧的，
+  // 实际几何是 166 − (−404) = 570m。现在统一从 geometry 算，不再各写一个。
+  const lenM = D.geometry.merge - D.geometry.tail;
+  set('hdrLen', lenM.toFixed(0));
+  set('planLen', lenM.toFixed(0));
+  set('planLen2', lenM.toFixed(0));
+
+  // ---- 容量链表 ----
+  const nb = M.lam_nb_peak, lf = M.lam_left_peak;
+  const rows = [
+    { name: '红绿灯 直行', cap: M.cap_nb, against: nb, form: '2 车道 × 38% 绿信比' },
+    { name: '红绿灯 左转', cap: M.cap_left, against: lf, form: '1 车道 × 40/106' },
+    { name: '2 并 1 合流', cap: M.mu_merge, against: M.lambda_peak, form: '人工交替，实测' },
+  ];
+  document.getElementById('caps').innerHTML = rows.map(r=>{
+    const gap = r.against - r.cap;
+    const bad = gap > 0;
+    return `<tr>
+      <td>${r.name}</td>
+      <td class="n">${r.cap.toFixed(0)}</td>
+      <td class="n">${r.against.toFixed(0)} veh/h</td>
+      <td style="color:${bad?'#e2574c':'#3fb950'}">
+        ${bad ? `欠 ${gap.toFixed(0)}` : `余 ${(-gap).toFixed(0)}`}</td>
+    </tr>`;
+  }).join('') + `<tr>
+      <td>闸门 +123</td>
+      <td class="n">—</td>
+      <td class="n">—</td>
+      <td style="color:#63707f">不落杆，不参与容量链</td>
+    </tr>`;
+
+  document.getElementById('capNote').innerHTML =
+    `直行相位按 <b>${M.lanes_nb ?? 2} × 1800 × ${M.green_nb.toFixed(0)}/${M.cycle.toFixed(0)}</b>
+     算出 <b>${M.cap_nb}</b>，左转 <b>${M.cap_left}</b>，两者相加 <b>${M.light_cap}</b>。
+     峰值需求 <b>${M.lambda_peak}</b> 在 ${M.t_peak} 出现，其中直行 <b>${nb}</b>、左转 <b>${lf}</b>
+     （左转占 <b>${(M.f_left*100).toFixed(0)}%</b>）。<br>
+     关键不是「总量不够」—— 总量 ${M.light_cap} 是够的。是<b>结构不够</b>：
+     直行那 ${nb} 已经压过了 ${M.cap_nb}，而左转只用了 ${M.cap_left} 的一半不到。
+     加一条直行道比加绿灯更省事，但绿灯是从左转那里抢来的，
+     左转只剩 <b>${lf}</b>，抢多了它就开始欠账。`;
+
+  // ---- 平台期提示 ----
+  const pt = document.getElementById('plateauTip');
+  if (pt){
+    const S = D.series, q = S.queue, xs = S.xs_min;
+    const pk = Math.max(...q);
+    let i = q.indexOf(pk), i0 = i, i1 = i;
+    while (i0 > 0 && q[i0-1] >= pk - 20) i0--;
+    while (i1 < q.length-1 && q[i1+1] >= pk - 20) i1++;
+    const linkMax = Math.max(...S.link);
+    pt.innerHTML = `<b>平台期：${fmtHM(xs[i0])} ~ ${fmtHM(xs[i1])}，队列钉在 ${pk}m 附近。</b>
+      这段时间需求回落到 ${M.mu_merge.toFixed(0)} 附近，恰等于合流能力 —— 于是队列既不涨也不退，
+      就是你看到的「稳定堵在那」。它不是在慢慢变长，是在原地等。<br>
+      顺带一个和旧版相反的结论：灯北那 47 格隐形缓冲，在实测 40s 绿灯下<b>根本没灌满</b>
+      （峰值只到 ${linkMax.toFixed(0)} 格，每个绿灯都清空）。真正让队列爬升的是
+      <b>直行相位从 ${M.t_on} 起就欠账</b>，积压从一开始就在往南长，没有「先被链路吃掉二十分钟」这一段。`;
+  }
+})();
+
 /* ============ 平面俯视图（真比例） ============ */
 /* 同一套几何画两遍：上面是全程概览（1:20 真实比例，看得见整条路），
    下面是瓶颈段放大（−24→166m，横向拉开到能看清每一辆车）。
@@ -298,37 +414,64 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     return null;
   };
 
-  /* 排队段两条车道按 7m 车头间距一格格摆满 404m。
-     从队尾 −404 起、两道交替往灯口排，正好 n_vis 辆 —— 和模型里那个
-     「115 辆压在这段」是同一个数，不是另算的。 */
+  /* 灯南的排队：**只有一列**，压在靠西那条车道上。
+     这一处以前是两道交替摆的（105 辆、每道 52 排、只铺到 −36m），
+     等价于假设「两条队一样长」—— 正是最早那个错。
+     真实观测是：主车道一列从 −404 一路排到 +166（81 辆），
+     而右边那条道（侧车道）灯南几乎是空的，正因为空，才有车想挤进去。
+     所以这里只画一列，另一条道留白 —— 留白本身就是这张图要说的事。
+
+     灯北那 166m 由 CARLINK 单独画（双车道、47 格），不在这里重复。 */
   const CARLIST = [];
-  for (let i = 0; i < g.n_vis; i++){
-    const k = Math.floor(i / 2);          // 第几排
-    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
-    const sc = g.tail + SP * (k + 0.5);
-    if (sc > -0.8) break;
+  const N_S = Math.round(-g.tail / SP);           // 灯南一列 = 404/7 ≈ 58 辆
+  const OFF_MAIN = -LANE_M / 2;                   // 靠西那条道
+  for (let i = 0; i < N_S; i++){
+    const sc = g.tail + SP * (i + 0.5);
+    if (sc > -0.4) break;
     const p = interp(T.main, sc), q = interp(T.main, sc + 1.2);
     if (!p || !q) continue;
-    const u1 = rot(p[0], p[1])[0] + off;
-    const u2 = rot(q[0], q[1])[0] + off;
+    const u1 = rot(p[0], p[1])[0] + OFF_MAIN;
+    const u2 = rot(q[0], q[1])[0] + OFF_MAIN;
     // 车身角度只跟 u 的变化有关，与缩放无关，算一次就够
     CARLIST.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
   }
 
-  /* 灯北 166m 双车道里压着的车（模型里叫「链路格」）。
-     这一段路面本身看不出堵 —— 绿灯亮着、车不动，全因为下游合流点只吃 1650。
-     按 7m 一摆在两条车道上，从灯口往北铺，条数由 SER.link 的当前值决定。 */
+  /* 灯北 166m 里压着的车（模型里叫「链路格」，共 47 格 = 2×166/7）。
+     这一段路面本身看不出堵 —— 绿灯亮着、车不动，全因为下游合流点吃不下。
+
+     **几何不是两条平行线走到底**，要按真实拓扑分两段摆：
+       0 → +80   主道双车道，红绿灯出来就分左右两条（偏移 ±LANE_M/2）
+       +80 → +166 主道一条（居中）+ 侧道（走 T.side 那条弧线）
+     所以 47 格 = 23（前段双车道）+ 24（后段主道 12 + 侧道 12）。
+
+     以前这里把 47 格全摆在 T.main 两侧，于是侧道那列被画在主道中间，
+     而真正凸向东边的弧线上是空的 —— 图和文字对不上。 */
   const CARLINK = [];
-  for (let i = 0; i < g.n_link; i++){
-    const off = (i % 2 ? 1 : -1) * LANE_M / 2;
-    const sc = SP * (Math.floor(i / 2) + 0.5);
-    // 47 格 = 2 车道 × 23.5 排；末排紧贴合流点，不提前 break，
-    // 否则会给不出模型里的 47 这个数
-    const p = interp(T.main, Math.min(sc, g.merge - 0.5)), q2 = interp(T.main, Math.min(sc, g.merge - 0.5) + 1.2);
-    if (!p || !q2) continue;
-    const u1 = rot(p[0], p[1])[0] + off;
-    const u2 = rot(q2[0], q2[1])[0] + off;
+  const pushLink = (sc, u1, u2) => {
     CARLINK.push([sc, u1, Math.atan2(u2 - u1, 1.2) * 180 / Math.PI]);
+  };
+  const linkPt = (A, sc, off) => {
+    const p = interp(A, Math.min(sc, g.merge - 0.5));
+    const q = interp(A, Math.min(sc, g.merge - 0.5) + 1.2);
+    if (!p || !q) return null;
+    return [rot(p[0], p[1])[0] + off, rot(q[0], q[1])[0] + off];
+  };
+
+  // 前段 0→80：双车道
+  for (let k = 0; 7 * (Math.floor(k/2) + 0.5) < g.split; k++){
+    const off = (k % 2 ? 1 : -1) * LANE_M / 2;
+    const sc = SP * (Math.floor(k/2) + 0.5);
+    const pt = linkPt(T.main, sc, off);
+    if (pt) pushLink(sc, pt[0], pt[1]);
+  }
+  // 后段 80→166：主道居中 + 侧道走弧线，成对往北铺
+  const nB = Math.round((g.merge - g.split) / SP);   // 12 排
+  for (let k = 0; k < nB; k++){
+    const sc = g.split + SP * (k + 0.5);
+    const pm = linkPt(T.main, sc, 0);
+    if (pm) pushLink(sc, pm[0], pm[1]);
+    const ps = linkPt(T.side, Math.min(sc, g.merge - 0.5), 0);
+    if (ps) pushLink(sc, ps[0], ps[1]);
   }
 
   const REFS = [];
@@ -580,11 +723,11 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     sFrom: g.tail, sTo: g.merge, stub: 34,
     uFrom: -4.5, uTo: 27.5, y0: 66, cursor: true, ruler: true,
     nodes: [
-      { s:g.tail,  t:'排队末端', tag:'115 车', c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',   tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:g.tail,  t:'排队末端', tag:`${D.geometry.n_vis} 车`, c:'#e2574c', row:0, anc:'start'  },
+      { s:0,       t:'红绿灯',   tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
       { s:g.split, t:'分流点',   tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
       { s:g.gate,  t:'闸门',     tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',   tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+      { s:g.merge, t:'2 并 1',   tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
     ],
   });
 
@@ -596,22 +739,27 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     uFrom: -5.5, uTo: 28, y0: 58, cursor: false, ruler: false,
     nodes: [
       { s:-24,     t:'排队队尾方向', tag:'← 404m', c:'#e2574c', row:0, anc:'start'  },
-      { s:0,       t:'红绿灯',       tag:'1978',   c:'#3fb950', row:0, anc:'middle' },
+      { s:0,       t:'红绿灯',       tag:`${D.meta.cap_nb}`, c:'#3fb950', row:0, anc:'middle' },
       { s:g.split, t:'分流点',       tag:'+80',    c:'#7d8ea4', row:1, anc:'middle' },
       { s:g.gate,  t:'闸门不落杆',   tag:'+123',   c:'#a98b45', row:0, anc:'middle' },
-      { s:g.merge, t:'2 并 1',       tag:'1650 ★', c:'#e2574c', row:1, anc:'end'    },
+      { s:g.merge, t:'2 并 1',       tag:`${D.meta.mu_merge.toFixed(0)} ★`, c:'#e2574c', row:1, anc:'end'    },
     ],
   });
 
   document.getElementById('planNote').innerHTML =
-    `两条车道各 ${LANE_M}m 宽、车 ${CAR_L}×${CAR_W}m，按 7m 车头间距一格格摆 —— ` +
-    `404m 正好压 ${D.geometry.n_vis} 辆，就是图上红色的那一片。` +
+    `两条车道各 ${LANE_M}m 宽、车 ${CAR_L}×${CAR_W}m，按 7m 车头间距一格格摆。<br>` +
+    `<b>灯南 404m 只有一列</b>（${N_S} 辆，靠西那条道），另一条道留空 —— ` +
+    `这是你实测到的样子，也正是「为什么有人想挤侧道」的原因。<br>` +
+    `灯北 166m 才是双车道：主道 + 侧道一起排到 +166，共 ${D.geometry.n_vis} 辆。` +
     `侧车道在 +80 分叉、向东凸出最多 15m 再收回，就是你圈的「这是个弯路」。`;
 
   /* --- 队尾游标：由「一天怎么堆起来」那一节的悬停驱动 --- */
   window.PLANTAIL = function(q){
     const qq = Math.max(0, Math.min(q, 660));
-    const nCars = Math.round(qq * 2 / SP);
+    // 只算**灯南这一列**。以前这里是 qq*2/SP，把两条道都算进去，
+    // 于是 404m 报 115 辆 —— 那个 ×2 是「两队一样长」的残留。
+    // 现在灯南就是一列，405m 报 58 辆，跟图上画的车数对得上。
+    const nCars = Math.round(Math.min(qq, -g.tail) / SP);
     REFS.forEach(r => {
       // 队列超过 −404 时几何就没了，裁切与游标一起夹在左边界，不在空白处画假车
       const cut = Math.max(r.xOf(-qq), r.padL);
@@ -689,8 +837,8 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
       styles: { w: new TMap.PolylineStyle({ color:'#e2574c', width:9, borderWidth:3,
         borderColor:'#ffffff', lineCap:'round' }) },
       geometries: [{ id:'q', styleId:'w', paths: LL(qm) }] });
-    // 停着的车：按 7m/车 沿排队段摆点，直观看出「115 辆压在这 404m 里」
-    // 两车道并排共 115 辆，图上沿主道画其中一条车道的 57 辆，否则点会糊成一片
+    // 停着的车：按 7m/车 沿排队段摆点，直观看出「58 辆压在这 404m 里」
+    // 灯南只有一列（另一条道留空），所以画 57 个点就是全部 —— 不是「两条道里的一条」。
     const cars = [];
     for (let k = 0; k < 57; k++){
       const s = -404 + 7 * k + 3.5;
@@ -746,7 +894,7 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
 
     document.getElementById('mapNote').innerHTML =
       '底图腾讯地图 · GCJ-02 · 几何由 <code>model/geo.py</code> 从 10 个标注点还原。' +
-      '小圆点是按 7m/车 摆的排队车，一共 115 辆 —— 这就是 404m 的实际含义。';
+      '小圆点是按 7m/车 摆的排队车，灯南一列 58 辆 —— 这就是 404m 的实际含义。';
   }
 })();
 
@@ -841,7 +989,9 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
     // 联动上面的俯视图：队尾游标 + 灯北走廊里的车一起动
     if (window.PLANTAIL) window.PLANTAIL(q);
     if (window.LINKFILL) window.LINKFILL(S.link ? S.link[i] : 0);
-    const nCars = Math.round(q*2/D.geometry.park);
+    // 队列长度 → 车数：灯南只有一列，所以是 q/park，不是 q×2/park。
+    // 旧版 ×2 会在 404m 报 115 辆，比图上画的 58 辆多一倍。
+    const nCars = Math.round(q/D.geometry.park);
     const wait = nCars / D.meta.mu_merge * 60;
     HOV.show(
       `<div class="hrow"><span>时刻</span><b>${fmtHM(m)}</b></div>
@@ -900,61 +1050,112 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
 })();
 
 /* ============ 换道收益 ============ */
+/* 这一块按现场实测重写过：不再是「两条等长队列各 12 格」，
+   而是一条走廊两列车 —— 主道 −404→+166 单列 81 辆，侧道 0→+166 封顶 24 辆。
+   份额由长度比反解（24/105 = 22.6%），不是容量分配出来的 50%。
+   收益全部来自「插回主道跳过一截」，代价是插不回去时白跑一次。 */
 (function laneChange(){
   const LC = D.lane_change;
   if (!LC) return;
 
-  document.getElementById('lcGain').textContent = '+' + LC.max_gain.toFixed(1);
-  document.getElementById('lcFill').textContent = LC.side_fill ?? '—';
-  document.getElementById('lcPhi').textContent = (LC.steady[0].phi_real*100).toFixed(0) + '%';
-  document.getElementById('lcDiff').textContent = Math.abs(LC.steady[0].gain).toFixed(1);
-  document.getElementById('lcQuota').textContent = LC.mu_half.toFixed(0);
+  const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
 
-  const P = LC.profile, W = 1000, H = 300;
-  const PD = {l:56, r:120, t:20, b:56};
-  const nmax = P.length;
-  const tmax = P[nmax-1].t || 1;
-  const vmax = Math.max(...P.map(p=>Math.max(p.main,p.side))) * 1.18;
-  const X = i => PD.l + (P[i].t/tmax)*(W-PD.l-PD.r);
-  const Y = v => PD.t + (1 - v/vmax)*(H-PD.t-PD.b);
+  /* ---- 四张指标卡 ---- */
+  set('lcShare', (LC.share*100).toFixed(1) + '%');
+  set('lcShareNote', `侧道 ${LC.n_side} 辆 ÷ 总 ${LC.n_tot} 辆 · 不是 50%`);
+  set('lcFail', '−' + LC.loss_fail.toFixed(0));
+  set('lcBest', '+' + LC.gain_best.toFixed(0));
+  set('lcReq', (LC.p_req*100).toFixed(0) + '%');
 
-  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="换道收益时间剖面">`;
-  for (let v=0; v<=vmax; v+=50){
+  /* ---- tip 里的行内数字 ---- */
+  set('lcRun', LC.t_run.toFixed(0));
+  set('lcFail2', LC.loss_fail.toFixed(0));
+  set('lcFail3', LC.loss_fail.toFixed(0));
+  set('lcBest2', LC.gain_best.toFixed(0));
+  set('lcReq2', (LC.p_req*100).toFixed(0) + '%');
+  set('lcNSide', LC.n_side);
+  set('lcMuSide', LC.mu_side);
+  set('lcMuSide2', LC.mu_side);
+  set('lcLam', D.meta.lambda_peak);
+  set('lcUpper', (LC.p_upper*100).toFixed(0) + '%');
+
+  /* ---- 主图：插入位置剖面 ----
+     横轴 s（插回主道的位置），纵轴秒数。
+     主道是一条水平线（老实排队，跟你在哪儿插无关）；
+     侧道那条随 s 往北单调下降 —— 越靠北插，前面剩的车越少。
+     绿色柱是两者之差，也就是「赌赢了能省多少」。 */
+  const P = LC.profile, n = P.length;
+  const W = 1000, H = 320;
+  const PD = {l:64, r:28, t:24, b:64};
+  const s0 = P[0].s, s1 = P[n-1].s;
+  const smax = Math.max(...P.map(p=>Math.max(p.wait, LC.stay_main)));
+  const vmax = Math.ceil((smax + 20) / 40) * 40;
+  const X = i => PD.l + (i/(n-1)) * (W-PD.l-PD.r);
+  const Y = v => PD.t + (1 - v/vmax) * (H-PD.t-PD.b);
+  const fy = v => v.toFixed(1);
+
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="换道插入位置剖面">`;
+
+  for (let v=0; v<=vmax; v+=40){
     const y = Y(v);
-    s += `<line x1="${PD.l}" y1="${y}" x2="${W-PD.r}" y2="${y}" stroke="#1c242f"/>`;
-    s += `<text x="${PD.l-8}" y="${y+3.5}" fill="#63707f" font-size="10.5" text-anchor="end">${v}s</text>`;
-  }
-  P.forEach((p,i)=>{
-    s += `<text x="${X(i)}" y="${H-PD.b+18}" fill="#63707f" font-size="10.5"
-           text-anchor="middle">${i}分</text>`;
-  });
-
-  const iZero = P.findIndex(p => p.t > 0 && p.gain < 5);
-  if (iZero > 0){
-    const cx = X(iZero);
-    s += `<rect x="${PD.l}" y="${PD.t}" width="${cx-PD.l}" height="${H-PD.t-PD.b}"
-           fill="#3fb950" opacity=".06"/>`;
-    s += `<line x1="${cx}" y1="${PD.t}" x2="${cx}" y2="${H-PD.b}"
-           stroke="#d9a13b" stroke-width="1.2" stroke-dasharray="4 4" opacity=".7"/>`;
-    s += `<text x="${cx+7}" y="${PD.t+15}" fill="#d9a13b" font-size="10.5">侧车道灌满 · 收益归零</text>`;
+    s += `<line x1="${PD.l}" y1="${fy(y)}" x2="${W-PD.r}" y2="${fy(y)}" stroke="#1c242f"/>`;
+    s += `<text x="${PD.l-8}" y="${fy(y+3.5)}" fill="#63707f" font-size="10.5"
+           text-anchor="end">${v}s</text>`;
   }
 
-  const line = (arr, c, w) => arr.map((v,i)=>`${i?'L':'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
-  s += `<path d="${line(P.map(p=>p.main))}" fill="none" stroke="#e2574c" stroke-width="2.2"/>`;
-  s += `<path d="${line(P.map(p=>p.side))}" fill="none" stroke="#4d9ff2" stroke-width="2.2"/>`;
+  P.forEach((p,i)=>{
+    s += `<text x="${fy(X(i))}" y="${H-PD.b+18}" fill="#63707f" font-size="10.5"
+           text-anchor="middle">${p.s}</text>`;
+  });
+  s += `<text x="${W-PD.r}" y="${H-PD.b+18}" fill="#63707f" font-size="10.5"
+         text-anchor="end">← 插回位置 s（m）</text>`;
+
+  /* 省下的时间：主道水平线与侧道曲线之间的填充 */
+  const areaD = P.map((p,i)=>`${i?'L':'M'}${fy(X(i))},${fy(Y(p.wait))}`).join(' ')
+              + ` L${fy(X(n-1))},${fy(Y(LC.stay_main))}`
+              + ` L${fy(X(0))},${fy(Y(LC.stay_main))} Z`;
+  s += `<path d="${areaD}" fill="#3fb950" opacity=".13"/>`;
+
+  /* 空跑部分：从 0 到 run 的那一截，画在侧道曲线下方 */
+  const runD = P.map((p,i)=>`${i?'L':'M'}${fy(X(i))},${fy(Y(p.run))}`).join(' ');
+  s += `<path d="${runD}" fill="none" stroke="#d9a13b" stroke-width="1.6"
+         stroke-dasharray="5 4" opacity=".85"/>`;
+
+  s += `<path d="${P.map((p,i)=>`${i?'L':'M'}${fy(X(i))},${fy(Y(p.wait))}`).join(' ')}"
+         fill="none" stroke="#4d9ff2" stroke-width="2.6"/>`;
+
+  const yMain = Y(LC.stay_main);
+  s += `<line x1="${PD.l}" y1="${fy(yMain)}" x2="${W-PD.r}" y2="${fy(yMain)}"
+         stroke="#9aa7b8" stroke-width="2" stroke-dasharray="7 5"/>`;
+  s += `<text x="${PD.l+8}" y="${fy(yMain-9)}" fill="#9aa7b8" font-size="11">
+         老实排主道 ${LC.stay_main.toFixed(0)}s</text>`;
 
   P.forEach((p,i)=>{
-    const h = Math.max(0, p.gain) / vmax * (H-PD.t-PD.b);
-    if (h < 0.6) return;
-    s += `<rect x="${X(i)-4}" y="${H-PD.b-h}" width="8" height="${h}" fill="#3fb950" opacity=".45" rx="1.5"/>`;
+    if (p.gain <= 0.5) return;
+    const yb = Y(LC.stay_main), yt = Y(p.wait);
+    s += `<line x1="${fy(X(i))}" y1="${fy(yt)}" x2="${fy(X(i))}" y2="${fy(yb)}"
+           stroke="#3fb950" stroke-width="2" opacity=".42"/>`;
   });
+
+  /* 最赚的那一点单独标出来 */
+  const iBest = n-1;
+  s += `<circle cx="${fy(X(iBest))}" cy="${fy(Y(P[iBest].wait))}" r="4.5"
+         fill="#3fb950" stroke="#0c1017" stroke-width="1.6"/>`;
+  s += `<text x="${fy(X(iBest)-10)}" y="${fy(Y(P[iBest].wait)-12)}" fill="#3fb950"
+         font-size="11.5" font-weight="600" text-anchor="end">省 ${LC.gain_best.toFixed(0)}s</text>`;
+  s += `<text x="${fy(X(iBest)-10)}" y="${fy(Y(P[iBest].wait)+2)}" fill="#7d8ea4"
+         font-size="10" text-anchor="end">${P[iBest].wait.toFixed(0)}s 到闸口</text>`;
+
+  s += `<circle cx="${fy(X(0))}" cy="${fy(Y(P[0].wait))}" r="4" fill="#4d9ff2"
+         stroke="#0c1017" stroke-width="1.4"/>`;
+  s += `<text x="${fy(X(0)+10)}" y="${fy(Y(P[0].wait)+16)}" fill="#7d8ea4"
+         font-size="10">刚出队尾就插 = 白跑</text>`;
 
   P.forEach((p,i)=>{
-    s += `<circle cx="${X(i)}" cy="${Y(p.main)}" r="9" fill="transparent" class="lcHit"
-           data-i="${i}" style="cursor:crosshair"/>`;
+    s += `<circle cx="${fy(X(i))}" cy="${fy(Y(p.wait))}" r="11" fill="transparent"
+           class="lcHit" data-i="${i}" style="cursor:crosshair"/>`;
   });
 
-  s += `<text x="${PD.l}" y="${PD.t-6}" fill="#63707f" font-size="10.5">通过耗时</text>`;
   s += `</svg>`;
   document.getElementById('lcChart').innerHTML = s;
 
@@ -964,29 +1165,115 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
       const p = P[+el.dataset.i];
       const col = p.gain > 3 ? '#3fb950' : (p.gain < -1 ? '#e2574c' : '#9aa7b8');
       HOV.show(
-        `<div class="hrow"><span>进入分流点</span><b>第 ${p.t/60} 分</b></div>
-         <div class="hrow"><span>主车道</span><b>${p.main} s</b></div>
-         <div class="hrow"><span>侧车道</span><b>${p.side} s</b></div>
-         <div class="hrow"><span>侧道省</span><b style="color:${col}">${p.gain>0?'+':''}${p.gain} s</b></div>`,
+        `<div class="hrow"><span>插回位置</span><b>${p.s} m</b></div>
+         <div class="hrow"><span>空跑</span><b>${p.run.toFixed(1)} s</b></div>
+         <div class="hrow"><span>走侧道总耗时</span><b>${p.wait.toFixed(1)} s</b></div>
+         <div class="hrow"><span>老实排主道</span><b>${LC.stay_main.toFixed(1)} s</b></div>
+         <div class="hrow"><span>省下</span><b style="color:${col}">${p.gain>0?'+':''}${p.gain.toFixed(1)} s</b></div>`,
         evt.clientX, evt.clientY);
     });
     el.addEventListener('mouseleave', () => HOV.hide());
   });
 
-  document.getElementById('lcSteady').innerHTML = LC.steady.map(r=>`
-    <tr><td>${(r.phi_want*100).toFixed(0)}%</td>
-      <td class="n amber">${(r.phi_real*100).toFixed(0)}%</td>
-      <td class="n">${r.t_main}</td>
-      <td class="n">${r.t_side}</td>
-      <td class="n" style="color:${Math.abs(r.gain)<1?'#63707f':'#3fb950'}">${Math.abs(r.gain)<0.05?'±0.0':r.gain}</td>
-      <td class="n">${r.q_up} 车</td></tr>`).join('');
+  /* ---- 彩票曲线：期望净收益 vs 成功率 ---- */
+  const C = LC.curve, m = C.length;
+  const LW = 480, LH = 260;
+  const LD = {l:52, r:18, t:16, b:44};
+  const nmin = Math.min(0, ...C.map(c=>c.net));
+  const nmaxv = Math.max(0, ...C.map(c=>c.net));
+  const pad = (nmaxv - nmin) * 0.12 || 10;
+  const lo = nmin - pad, hi = nmaxv + pad;
+  const LX = i => LD.l + (C[i].p) * (LW-LD.l-LD.r);
+  const LY = v => LD.t + (1 - (v-lo)/(hi-lo)) * (LH-LD.t-LD.b);
 
-  document.getElementById('lcCut').innerHTML = LC.cut.map(r=>`
-    <tr><td>${(r.rate*100).toFixed(0)}%</td>
-      <td class="n">${r.mu}</td>
-      <td class="n" style="color:${r.mu_pct<-3?'#e2574c':'#9aa7b8'}">${r.mu_pct>0?'+':''}${r.mu_pct}%</td>
-      <td class="n">${r.q_up} 车</td>
-      <td class="n" style="color:${r.q_delta>0?'#e2574c':'#63707f'}">${r.q_delta>0?'+':''}${r.q_delta}</td></tr>`).join('');
+  let g = `<svg viewBox="0 0 ${LW} ${LH}" role="img" aria-label="彩票期望收益曲线">`;
+  for (let v=Math.ceil(lo/20)*20; v<=hi; v+=20){
+    const y = LY(v);
+    const zero = Math.abs(v) < 1e-9;
+    g += `<line x1="${LD.l}" y1="${fy(y)}" x2="${LW-LD.r}" y2="${fy(y)}"
+           stroke="${zero?'#8a94a3':'#1c242f'}" stroke-width="${zero?1.4:1}"
+           ${zero?'stroke-dasharray="5 4"':''}/>`;
+    g += `<text x="${LD.l-7}" y="${fy(y+3.5)}" fill="#63707f" font-size="10"
+           text-anchor="end">${v>0?'+':''}${v}</text>`;
+  }
+  [0, 0.25, 0.5, 0.75, 1].forEach(p=>{
+    g += `<text x="${fy(LD.l + p*(LW-LD.l-LD.r))}" y="${LH-LD.b+17}"
+           fill="#63707f" font-size="10" text-anchor="middle">${(p*100).toFixed(0)}%</text>`;
+  });
+
+  /* 亏本 / 划算两段用不同颜色填，一眼能看出分界 */
+  const y0 = LY(0);
+  const dLine = C.map((c,i)=>`${i?'L':'M'}${fy(LX(i))},${fy(LY(c.net))}`).join(' ');
+  g += `<path d="${dLine} L${fy(LX(m-1))},${fy(y0)} L${fy(LX(0))},${fy(y0)} Z"
+         fill="#e2574c" opacity=".10"/>`;
+
+  /* 门槛竖线 */
+  const xReq = LD.l + LC.p_req * (LW-LD.l-LD.r);
+  g += `<line x1="${fy(xReq)}" y1="${LD.t}" x2="${fy(xReq)}" y2="${LH-LD.b}"
+         stroke="#d9a13b" stroke-width="1.4" stroke-dasharray="4 3"/>`;
+  g += `<text x="${fy(xReq+6)}" y="${LD.t+12}" fill="#d9a13b" font-size="10">
+         门槛 ${(LC.p_req*100).toFixed(0)}%</text>`;
+
+  /* 观测上界 */
+  const xUp = LD.l + LC.p_upper * (LW-LD.l-LD.r);
+  g += `<line x1="${fy(xUp)}" y1="${LD.t}" x2="${fy(xUp)}" y2="${LH-LD.b}"
+         stroke="#4d9ff2" stroke-width="1.2" stroke-dasharray="2 4" opacity=".8"/>`;
+  g += `<text x="${fy(xUp-6)}" y="${LD.t+12}" fill="#4d9ff2" font-size="10"
+         text-anchor="end">观测上界 ${(LC.p_upper*100).toFixed(0)}%</text>`;
+
+  g += `<path d="${dLine}" fill="none" stroke="#3fb950" stroke-width="2.4"/>`;
+  C.forEach((c,i)=>{
+    g += `<circle cx="${fy(LX(i))}" cy="${fy(LY(c.net))}" r="3" fill="#3fb950"
+           stroke="#0c1017" stroke-width="1.2"/>`;
+  });
+  g += `<text x="${LD.l}" y="${LD.t-2}" fill="#63707f" font-size="10">期望净收益 s</text>`;
+  g += `<text x="${LW-LD.r}" y="${LH-6}" fill="#63707f" font-size="10"
+         text-anchor="end">插入成功率 →</text>`;
+  g += `</svg>`;
+  document.getElementById('lcLottery').innerHTML = g;
+
+  /* ---- 逐点算账表 ---- */
+  document.getElementById('lcCurve').innerHTML = C.map(c=>{
+    const ok = c.net > 0;
+    const col = ok ? '#3fb950' : '#e2574c';
+    return `<tr><td class="n">${(c.p*100).toFixed(0)}%</td>
+      <td class="n" style="color:${col}">${c.net>0?'+':''}${c.net.toFixed(1)} s</td>
+      <td style="color:${col}">${ok?'划算':'亏本'}</td></tr>`;
+  }).join('');
+
+  /* ---- 单车道对照表 ---- */
+  const S = LC.single;
+  document.getElementById('lcSingle').innerHTML = `
+    <tr><td>通过量</td>
+      <td class="n">${D.meta.mu_merge.toFixed(0)} veh/h</td>
+      <td class="n">${S.mu.toFixed(0)} veh/h</td>
+      <td>瓶颈没变，口子还是那么宽</td></tr>
+    <tr><td>排队等待</td>
+      <td class="n">${LC.stay_main.toFixed(0)} s</td>
+      <td class="n">${S.wait.toFixed(0)} s</td>
+      <td style="color:#3fb950">一分不差</td></tr>
+    <tr><td>排队最长几列</td>
+      <td class="n">2 列</td>
+      <td class="n">1 列</td>
+      <td>所有人只能排一列</td></tr>
+    <tr><td>一列总长</td>
+      <td class="n">570 m</td>
+      <td class="n" style="color:#d9a13b">${S.col_m} m</td>
+      <td>${LC.n_tot} 辆 × 7m</td></tr>
+    <tr><td>队尾里程 s</td>
+      <td class="n">−404</td>
+      <td class="n" style="color:#d9a13b">${S.tail_m}</td>
+      <td>从 +166 往南铺满</td></tr>
+    <tr><td>灯南段长度</td>
+      <td class="n">404 m</td>
+      <td class="n" style="color:#d9a13b">${S.south_m} m</td>
+      <td>+${((S.south_m/404-1)*100).toFixed(0)}%</td></tr>`;
+
+  set('lcCol', S.col_m);
+  set('lcTail', S.tail_m);
+  set('lcSouth', S.south_m);
+  set('lcDelta', '+' + S.delta_m + ' m / +' + ((S.south_m/404-1)*100).toFixed(0) + '%');
+  set('lcDelta2', S.delta_m);
 })();
 
 /* ============ 等待表 ============ */

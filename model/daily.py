@@ -47,7 +47,11 @@ def solve(obs: dict, base: Params) -> dict:
     p = Params(**{**base.__dict__, "lam_peak": lp})
     sm = smooth(simulate(p))
     peak = max(sm, key=lambda r: r[1])
-    cars = obs["dist"] * 2 / PARK
+    # 观测的「距红绿灯 XXX 米」量的永远是**主道那一列** —— 灯南 404m 只有一列
+    # （另一条道留空，正因为空才有车想挤进去）。所以车数 = dist / PARK，
+    # 不是 dist×2/PARK。旧版那个 ×2 是「两条队一样长」假设的残留：
+    # 404m 会报 115 辆，而图上画的、模型里算的都是 58 辆。
+    cars = obs["dist"] / PARK
     # 观测所在的曲线段：决定这次反解是否可信
     d = (p.lam(obs["t"] + 1 / 60) - p.lam(obs["t"] - 1 / 60)) * 30
     if abs(d) < 50:

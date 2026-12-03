@@ -11,6 +11,23 @@
     2. 把状态换算成「路面上看得见的队列米数」
 
 所有时间用「小时的小数」表示（7.5 = 7:30）。时间步长 1 秒，用 1/3600 小时。
+
+容量链的第一个断面上有两股流
+--------------------------------
+石牛路 / 科学岛路交口（s = 0）往北吐出两股车：
+
+    南北直行      → 就是那条排到 -404 的队伍
+    东西向左转北上 → 排在石牛路上，不在这条队伍里
+
+两股车过了灯都挤进同一条 166m 双车道，最后在 +166 并成一列。
+所以 λ 统一取**走廊总需求**（两股之和），再按 f_left 拆开算各自的供给：
+
+    直行需求 = (1 − f_left) · λ      直行供给 = 2 × 1800 × 40/106
+    左转需求 =     f_left  · λ      左转供给 = 1 × 1800 × 40/106
+    下游需求 = λ                     下游供给 = 1650
+
+这样 λ 的口径和「平台期 λ ≈ 1650 = 2 并 1 能力」对得上，
+同时 f_left 一变就能看出「直行到底够不够压满下游」。
 """
 from __future__ import annotations
 
@@ -24,27 +41,75 @@ S_SPLIT = 80.0             # 分流点：双车道 → 主/侧
 S_MERGE = 166.0            # 2 并 1：双车道合流（真瓶颈）
 S_GATE = 123.0             # 闸门：夹在分流点(+80)与 2并1(+166) 之间，不落杆 → 不参与容量链
 
-N_LINK = 2 * S_MERGE / PARK    # 166m × 2 车道 = 47 格，红绿灯北侧的隐形缓冲
-N_SIDE = (S_MERGE - S_SPLIT) / PARK   # 侧车道 86m ≈ 12 格
-N_VIS = 2 * abs(S_TAIL) / PARK        # 404m × 2 车道 = 115 辆，可见队列
+N_LINK = 2 * S_MERGE / PARK            # 166m × 2 车道 = 47 格，红绿灯北侧的隐形缓冲
+N_SIDE = (S_MERGE - S_SPLIT) / PARK    # 侧车道 86m ≈ 12 格（分岔点到闸门）
+
+# ---- 可见队列：红绿灯以南两辆车并排，但「队尾 404m」量的是**主车道**那一列
+#
+# 现场是这样的：
+#   · 主车道从 -404 到 +166 一路排满，404m 就是 58 辆
+#   · 侧车道（登记道）的队列被保安卡在红绿灯 —— 「快堵到红绿灯就准备放」，
+#     所以侧车道的存量上限只有灯北的 166m = 24 辆，永远短于主道的 404m
+#
+# 「主车道远超侧车道」在长度和密度两个口径上都成立，原因就是这个：
+# 侧车道不是排不长，是不许它排长。
+#
+# 所以 404m → 58 辆，不是 404×2/7 = 115 辆。旧版按 ×2 算，等价于假设
+# 两条队一样长 —— 而它们恰恰不一样长，这正是那个错的根源。
+N_MAIN_COL = (S_MERGE - S_TAIL) / PARK   # 主道一列，队尾到合流点 = 81 辆
+N_SIDE_STOCK = S_MERGE / PARK            # 侧道存量（灯北） = 24 辆
+N_VIS = N_MAIN_COL + N_SIDE_STOCK        # 走廊内总车数 = 105 辆
 
 
 @dataclass
 class Params:
-    """一天的到达过程 + 两处断面的能力。改这些就能跑情景。"""
+    """一天的到达过程 + 三处断面的能力。改这些就能跑情景。"""
 
-    # 信号配时
-    cycle: float = 100.0           # 周期 (s)
-    green_nb: float = 60.0         # 南北绿灯 (s)
-    left_share: float = 0.03       # 无专用相位的左转占比
-    left_block: float = 3.0        # 每辆左转阻塞后车的秒数
+    # ---- 信号配时（2026-12-02 现场实测，石牛路 / 科学岛路交口）
+    #
+    #   南北直行     红灯 66s，绿灯约 40s
+    #   东西向左转北上  绿灯 40s
+    #
+    # 40 + 66 = 106s 周期。旧版拍的是 100s 周期、60s 绿灯，绿信比 60%，
+    # 把直行能力高估到 2160 —— 实际只有 1358，高估了 59%。
+    # 这一处修正把「红绿灯余量充裕」的结论直接翻掉了。
+    cycle: float = 106.0
+    green_nb: float = 40.0         # 南北直行绿
+    green_left: float = 40.0       # 东西向左转北上绿
 
-    # 断面能力
+    # ---- 车道与饱和流率
+    sat_lane: float = 1800.0       # 单车道饱和流率 (veh/h)
+    lanes_nb: int = 2              # 直行机动车道（实测 2 条；灯南那段有非机动车占道）
+    lanes_left: int = 1            # 左转车道（按 1 条估，待现场核实）
+
+    # ---- 下游断面
     mu_merge: float = 1650.0       # 2 并 1，人工交替 (veh/h)
-    sat: float = 3600.0            # 绿灯期双车道饱和流率 (veh/h)
     cap_link: float = field(default_factory=lambda: N_LINK)
 
-    # 到达过程：一条 (时刻, veh/h) 折线，线性插值。
+    # ---- 左转占走廊总需求的比例
+    #
+    # 先说清这个数是怎么来的，因为它决定了「瓶颈是谁」这个核心结论。
+    #
+    # 404m 是单点观测，它只能给出一个方程，却要定 λ_peak 和 f_left 两个未知数，
+    # 单靠它解不出来。真正能钉住 f_left 的是**第二个观测：平台期**。
+    #
+    #   用户实测：7:46 冲顶之后队列「稳定堵在那」，钉住不动。
+    #
+    # 这条定性描述有很强的判别力。因为平台期 λ_on = 1650 恰好等于合流能力，
+    # 此时队列是否继续涨，完全取决于直行那一股是否超过它的相位能力：
+    #
+    #   f_left 太小 → 直行需求 1650·(1−f_left) > cap_nb=1358，平台期继续涨
+    #   f_left 太大 → 直行绰绰有余，队列早就在消，看不到平台
+    #   只有 f_left ≈ 17.7% 时，两处瓶颈同时打平，队列才真的「钉住」
+    #
+    # 数值扫描（见 sweep_f_left）给出：f_left = 18% 时 7:50→8:05 漂移 −8m，
+    # 16% 时 +50m，20% 时 −65m。所以 18% 不是拍的，是被「钉住」这个
+    # 定性观测夹出来的 —— 而它恰好落在两处瓶颈的交叉点上，这本身是个巧合，
+    # 也是为什么这个路口「改哪一处都只能改一半」。
+    f_left: float = 0.18
+
+    # ---- 到达过程：一条 (时刻, veh/h) 折线，线性插值。
+    # λ 是**走廊总需求**（直行 + 左转），不是单看直行。
     # 尖峰在 7:46（实测点），随后快速回落到「平台」= 2 并 1 的能力，
     # 平台持续到 8:05 再回落到平峰 —— 这条形状对应「7:46 之后稳定」。
     t0: float = 6.8
@@ -52,9 +117,9 @@ class Params:
     k_base: float = 800.0          # 平峰需求
     t_rise: float = 6 + 51 / 60    # 开始冲刺
     t_on: float = 7.0              # 跨过瓶颈能力
-    lam_on: float = 1650.0         # ≈ 2 并 1 能力
+    lam_on: float = 1650.0         # 平台 ≈ 2 并 1 能力
     t_peak: float = 7 + 46 / 60    # 实测时刻（= 404m）
-    lam_peak: float = 2019.0       # 峰值需求，反解得到
+    lam_peak: float = 1863.0       # 峰值需求，反解得到
     ramp: float = 0.05             # 尖峰后回落到平台的时长 (h)
     t_off: float = 8 + 5 / 60      # 平台结束
     t_end: float = 8 + 50 / 60     # 回到平峰
@@ -62,10 +127,68 @@ class Params:
     # 观测
     q_target: float = 404.0        # 7:46 实测队列长度 (m)
 
+    # ------------------------------------------------------------ 能力
     @property
     def green_ratio(self) -> float:
+        """直行绿信比 = 40/106 ≈ 37.7%。"""
         return self.green_nb / self.cycle
 
+    @property
+    def nominal(self) -> float:
+        """直行名义能力：全绿时的双车道饱和流率 = 3600。"""
+        return self.lanes_nb * self.sat_lane
+
+    @property
+    def cap_nb(self) -> float:
+        """直行实际能力 = 2 × 1800 × 40/106 ≈ 1358 veh/h。"""
+        return self.lanes_nb * self.sat_lane * self.green_nb / self.cycle
+
+    @property
+    def cap_left(self) -> float:
+        """东西向左转北上能力 = 1 × 1800 × 40/106 ≈ 679 veh/h。"""
+        return self.lanes_left * self.sat_lane * self.green_left / self.cycle
+
+    @property
+    def cap_light(self) -> float:
+        """整个交口往北的吐出能力（直行 + 左转）≈ 2038 veh/h。"""
+        return self.cap_nb + self.cap_left
+
+    @property
+    def f_left_req(self) -> float:
+        """两处瓶颈打平时的左转占比 = 17.7%。
+
+        判据：直行断面按比例折算后能承受的总需求上限是 cap_nb/(1−f_left)，
+        合流断面是 μ_merge = 1650。两者相等时
+
+            cap_nb / (1 − f_left) = μ_merge    →   f_left = 1 − cap_nb/μ_merge
+
+        1358/1650 = 82.3%，所以交叉点在 f_left = 17.7%。
+        f_left 低于它 → 合流更紧（打通 2 并 1 有效）；高于它 → 直行相位更紧
+        （打通 2 并 1 一点用都没有）。**这个符号翻转是整个模型的要害。**
+        """
+        return max(0.0, 1.0 - self.cap_nb / self.mu_merge)
+
+    def bottleneck(self) -> tuple[str, float]:
+        """返回 (谁更紧, 直行折算上限)。
+
+        直行断面能承受的总需求 = cap_nb / (1 − f_left)；合流断面 = μ_merge。
+        谁小谁先塌。
+        """
+        nb_total = self.cap_nb / self.f_nb if self.f_nb > 0 else float("inf")
+        if nb_total < self.mu_merge:
+            return "红绿灯直行相位", nb_total
+        return "2 并 1 合流", self.mu_merge
+
+    def light_cap(self, lam: float | None = None) -> float:
+        """向后兼容：整灯能力。lam 已无意义，保留只为旧调用不炸。"""
+        return self.cap_light
+
+    @property
+    def f_nb(self) -> float:
+        """直行占走廊总需求的比例。"""
+        return 1.0 - self.f_left
+
+    # ------------------------------------------------------------ 需求
     @property
     def points(self) -> list[tuple[float, float]]:
         """需求折线的拐点。改情景时只动 lam_peak，其余不动。"""
@@ -80,10 +203,10 @@ class Params:
         ]
 
     def lam(self, t: float) -> float:
-        """t 时刻的到达率 (veh/h)，按 points 折线线性插值。
+        """t 时刻的走廊总到达率 (veh/h)，按 points 折线线性插值。
 
         **这条曲线不含 μ 的可调项**：改 mu_merge 跑情景时，
-        需求折线保持不变，否则「拓宽瓶颈」会把需求一起抬走，
+        需求折线保持不变，否则「拓宽瓶颈」会把需求一并抬走，
         情景对比就变成自己跟自己玩。
         """
         pts = self.points
@@ -97,61 +220,81 @@ class Params:
                 return v0 + (v1 - v0) * k
         return pts[-1][1]
 
-    def light_cap(self, lam: float | None = None) -> float:
-        """红绿灯的周期平均通行能力。
+    def lam_nb(self, t: float) -> float:
+        """直行到达率 = (1 − f_left) · λ。这才是灌进 404m 队伍的那股流。"""
+        return self.lam(t) * self.f_nb
 
-            名义      = sat × 绿信比            （双车道、绿灯全饱和）
-            左转损失  = λ·p·block × sat/3600    （每辆左转钉住后车 block 秒）
-        """
-        lam = self.lam_peak if lam is None else lam
-        nominal = self.sat * self.green_ratio
-        lost = lam * self.left_share * self.left_block * self.sat / 3600.0
-        return max(0.0, nominal - lost)
+    def lam_left(self, t: float) -> float:
+        """东西向左转到达率 = f_left · λ。它排在石牛路上，不在这条队伍里。"""
+        return self.lam(t) * self.f_left
 
 
 @dataclass
 class State:
-    q: float = 0.0     # 红绿灯南侧排队（还没过灯的）车数
+    q: float = 0.0     # 红绿灯南侧排队（还没过灯的直行车）车数
     n: float = 0.0     # 已过灯、卡在 166m 双车道里的车数
 
 
 def simulate(p: Params) -> list[tuple[float, float, float]]:
     """返回 [(t, q, n), ...]，步长 1 秒。
 
-    q = 红绿灯南侧还没过灯的车数；n = 已过灯、卡在 166m 双车道里的车数。
-    绿灯期的实际放行率把左转阻塞损失摊进去，保证与 light_cap() 口径一致。
+    q = 红绿灯南侧还没过灯的**直行**车数；n = 已过灯、卡在 166m 双车道里的车数。
+
+    两股流共用同一条 166m 链路，各走各的相位：
+      · 南北直行 —— 40s 绿，放行率 2 × 1800，受 q 库存和链路空间双重限制
+      · 东西左转 —— 40s 绿，放行率 1 × 1800，只受链路空间限制
+        （左转自己的排队在石牛路上，模型不追，因为它不在 404m 这条队伍里）
+
+    链路满了两个相位都放不动 —— 这就是「下游不通，上游全堵」。
     """
     dt = 1 / 3600
-    sat_eff = p.light_cap() / p.green_ratio      # 绿灯期有效放行率 (veh/h)
+    nb_rate = p.lanes_nb * p.sat_lane       # 绿灯期直行放行率 (veh/h)
+    left_rate = p.lanes_left * p.sat_lane   # 绿灯期左转放行率 (veh/h)
     st = State()
     rec: list[tuple[float, float, float]] = []
     t, cap = p.t0, p.cap_link
     while t < p.t1:
         # ① 先让 2 并 1 放车（下游优先：下游不通，上游全堵）
         st.n -= min(p.mu_merge * dt, st.n)
-        # ② 绿灯且链路没满 → 红绿灯往链路里灌
-        if (t * 3600.0) % p.cycle < p.green_nb and st.q > 0 and st.n < cap:
-            d = min(sat_eff * dt, st.q, cap - st.n)
-            st.q -= d
-            st.n += d
-        # ③ 新到达
-        st.q += p.lam(t) * dt
+
+        phase = (t * 3600.0) % p.cycle
+        if phase < p.green_nb:
+            # ② 直行相位：从 q 里放，链路满了就放不动
+            if st.q > 0 and st.n < cap:
+                d = min(nb_rate * dt, st.q, cap - st.n)
+                st.q -= d
+                st.n += d
+        elif phase < p.green_nb + p.green_left:
+            # ③ 左转相位：直接由到达决定，只看链路还剩多少空间
+            if st.n < cap:
+                d = min(left_rate * dt, p.lam_left(t) * dt, cap - st.n)
+                st.n += d
+
+        # ④ 新到达（只有直行进主队列；左转不建队，见上）
+        st.q += p.lam_nb(t) * dt
         rec.append((t, st.q, st.n))
         t += dt
     return rec
 
 
-def smooth(rec, win: float = 100.0):
+def smooth(rec, win: float | None = None):
     """按灯周期滑动平均，消掉 Q 在红/绿之间的锯齿。
 
-    返回 [(t, 队列米数, 链路车数), ...]。队列米数 = 车数 × PARK / 2（双车道）。
-    用前缀和实现，O(n) 而不是 O(n·win)。
+    返回 [(t, 队列米数, 链路车数), ...]。
+
+    队列米数 = 车数 × PARK（**单列**）。灯南两辆车并排，但「队尾 404m」
+    量的是主车道那一列 —— 侧车道被保安卡在红绿灯，根本没有 404m 那么长。
+    旧版除以 2，等于假设两条队一样长。
+
+    win 默认取一个完整信号周期。窗口不整除周期会造成采样混叠：
+    旧版 100s 窗口撞上 106s 周期，把「链路格」搅成了 1/20/15/21 这种跳变。
     """
+    win = 106.0 if win is None else win
     dt = 1 / 3600
-    step = int(win / 3600 / dt)
+    step = max(1, int(round(win / 3600 / dt)))
     pref = [0.0]
     for r in rec:
-        pref.append(pref[-1] + r[1] * PARK / 2)
+        pref.append(pref[-1] + r[1] * PARK)
     out = []
     for i in range(len(rec)):
         lo = max(0, i - step)
@@ -171,17 +314,22 @@ def fit_lambda_peak(p: Params, target: float | None = None,
     """二分出使 t_target 时刻队列 = target 的 λ 峰值。
 
     这是模型唯一「反解」的参数：把观测（例：7:46 站在 404m）变成需求峰值。
-    t_target 默认取 p.t_peak，传别的时刻即可拟合任意一次实测。
+
+    下界不能取 mu_merge —— λ 是总需求，而真正决定队列的瓶颈有两处，
+    其中直行那一处按 (1−f_left) 折算后只有 cap_nb = 1358。
+    取 min(μ, cap_nb/f_nb) 作为「无论如何都不会积压」的下界，
+    否则二分会被卡在边界上，返回一个明显不合观测的值。
     """
     target = p.q_target if target is None else target
     t_target = p.t_peak if t_target is None else t_target
-    lo = p.mu_merge + 1.0 if lo is None else lo
+    if lo is None:
+        lo = min(p.mu_merge, p.cap_nb / p.f_nb) - 1.0
 
     def q_at(peak: float) -> float:
         pp = Params(**{**p.__dict__, "lam_peak": peak})
         return at(smooth(simulate(pp)), t_target)[1]
 
-    for _ in range(30):
+    for _ in range(40):
         mid = (lo + hi) / 2
         if q_at(mid) < target:
             lo = mid
@@ -197,9 +345,39 @@ def hm(t: float) -> str:
 
 
 def queue_m(cars: float) -> float:
-    return cars * PARK / 2
+    """车数 → 队尾米数。一列，每辆 7m。"""
+    return cars * PARK
 
 
 def cars_per_hour_over(n: float, mu: float) -> float:
     """n 辆车以 μ 的速率全部通过所需分钟数。"""
     return n / mu * 60
+
+
+def sweep_f_left(fs=None, t_a: float = 7 + 50 / 60,
+                 t_b: float = 8 + 5 / 60) -> list[dict]:
+    """扫 f_left，看平台期队列的漂移，反解出「钉住」对应的取值。
+
+    判别原理：平台期 λ_on = 1650 与合流能力相等，此时队列的变化率完全由
+    直行相位决定。直行需求 1650·(1−f_left) 与 cap_nb = 1358 的差，
+    就是平台期每天多出来（或少下去）的流量。
+
+    漂移最接近 0 的那个 f_left，就是观测「稳定堵在那」对应的取值。
+    """
+    fs = [i / 100 for i in range(12, 27)] if fs is None else fs
+    out = []
+    for f in fs:
+        p = Params(f_left=f)
+        lp = fit_lambda_peak(p, hi=2600.0)
+        pp = Params(**{**p.__dict__, "lam_peak": lp})
+        s = smooth(simulate(pp))
+        a, b = at(s, t_a)[1], at(s, t_b)[1]
+        out.append({"f_left": f, "lam_peak": round(lp),
+                    "q_a": round(a), "q_b": round(b), "drift": round(b - a)})
+    return out
+
+
+def best_f_left(**kw) -> dict:
+    """漂移绝对值最小的 f_left —— 用平台期观测反解出来的那一个。"""
+    rows = sweep_f_left(**kw)
+    return min(rows, key=lambda r: abs(r["drift"]))
