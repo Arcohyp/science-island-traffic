@@ -117,7 +117,7 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
     <b>灯北走廊里那些暗红色的车</b>（47 格，166m × 2 车道）是「过了灯也走不动」的证据：
     它们前面没有红灯、脚下没有障碍，就是不动 —— 因为下游 <span id="noteMu">—</span> veh/h 的合流口吃不下。<br>
     这里要纠正一个旧说法：那 47 格<b>从来不是缓冲</b>。实测直行绿灯只有 40s 之后，
-    直行自身放行能力 <span id="noteNb">—</span> veh/h 就一直在欠账，而这 47 格峰值只用到 22 格、
+    直行自身放行能力 <span id="noteNb">—</span> veh/h 就一直在欠账，而这 47 格峰值只用到 <span id="noteLinkMax">—</span> 格、
     每个绿灯都清空一次 —— 它跟着相位抖，没有「先替你把积压吃掉二十分钟」这回事。
     <b>把鼠标移到下面「一天怎么堆起来」的那条曲线上</b>，这两张图会跟着一起动。
   </div>
@@ -161,8 +161,8 @@ window.TENCENT_MAP_KEY = 'Please apply for your own key at the 腾讯位置服�
 
 <div class="tip" id="plateauTip"></div>
 
-<h2>四种改法</h2>
-<p class="lead">需求曲线固定不变，只改断面能力。</p>
+<h2>几处改法，哪个有效</h2>
+<p class="lead">需求曲线固定不变，只改断面能力 —— 否则「拓宽瓶颈」会把需求一起抬走，比到最后是自己跟自己玩。</p>
 <div class="card">
   <div id="cases"></div>
 </div>
@@ -327,6 +327,10 @@ const fmtHM = m => { const t = D.meta.t0 + m/60, hh = Math.floor(t), mm = Math.r
 
   set('noteMu', M.mu_merge.toFixed(0));
   set('noteNb', M.cap_nb);
+  // 灯北 47 格实际用到多少格 —— 这是「47 格是隐形缓冲」这个旧说法被推翻的关键证据，
+  // 以前写死 22，现在从 series.link 取峰值（链路格数序列）。
+  const linkMax = D.series && D.series.link ? Math.max(...D.series.link) : null;
+  if (linkMax != null) set('noteLinkMax', linkMax);
 
   // 链路总长：队尾 → 合流。以前页头写 602m、俯视图说明写 569m，两个数都是旧的，
   // 实际几何是 166 − (−404) = 570m。现在统一从 geometry 算，不再各写一个。

@@ -120,7 +120,7 @@ try {
   // 由 headline() 填的纯文本节点：以前这几处是硬编码（602m / 569m / 1978），
   // 模型参数一改就自相矛盾。这里断言它们真的被填了、且不是占位符。
   const textIds = ['kCapNb','kRatio','kMu','kLam','kLoss','kCross','noteMu','noteNb',
-                   'hdrLen','planLen','planLen2','capNote','plateauTip'];
+                   'hdrLen','planLen','planLen2','noteLinkMax','capNote','plateauTip'];
   const empties = textIds.filter(id => {
     const n = store[id];
     if (!n) return true;
